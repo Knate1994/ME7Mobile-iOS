@@ -304,7 +304,7 @@ enum Dtc {
     // VAG's older KWP P/U words encode the last three decimal digits as
     // a binary integer. Example: 0x412C = VAG 16684 = P0300. Never run
     // this conversion on OBD service 03, where 41 2C means C012C.
-    private static func legacyCode(_ word: Int) -> String? {
+    static func legacyCode(_ word: Int) -> String? {
         let group = word >> 12
         guard group == 4 || group == 7, word & 0x3FF < 1000 else { return nil }
         let digits = ((word >> 10) & 3) * 1000 + (word & 0x3FF)

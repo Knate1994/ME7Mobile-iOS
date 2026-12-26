@@ -184,6 +184,7 @@ struct ModuleErrorsView: View {
     let module: DtcModule
     let makeSettings: () -> Settings
     @State private var confirmClear = false
+    @State private var showingCodes = false
 
     private var diagnostic: ModuleDiagnostic {
         link.moduleDiagnostics[module] ?? ModuleDiagnostic()
@@ -220,6 +221,14 @@ struct ModuleErrorsView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(module.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button { showingCodes = true } label: {
+                    Label("Справочник ошибок", systemImage: "book.closed")
+                }
+            }
+        }
+        .sheet(isPresented: $showingCodes) { DtcLookup(module: module) }
         .toolbar(.visible, for: .navigationBar)
         .task(id: link.elmState) {
             guard module == .absEsp, canConnect, !busy, diagnostic.connectionState == .idle else { return }
@@ -348,6 +357,82 @@ struct ModuleErrorsView: View {
     }
 }
 
+private struct DtcLookup: View {
+    let module: DtcModule
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var reference = DtcReference.shared
+    @State private var input = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    TextField("P0301, 01314, B1000-11 или 0x0522", text: $input)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.characters)
+                        .keyboardType(.asciiCapable)
+                } header: {
+                    Text(module.title)
+                } footer: {
+                    Text("Для исходных байтов с 0x используется профиль выбранного блока. Поиск работает без подключения к автомобилю.")
+                }
+                if let key = DtcReference.normalize(input, module: module) {
+                    Section {
+                        Text(key).font(.headline.monospaced()).foregroundStyle(.orange)
+                        Text(reference.description(for: key)).textSelection(.enabled)
+                        DtcAlternatives(key: key)
+                    } footer: {
+                        Text("Справочная информация. Значение зависит от модели и версии блока.")
+                    }
+                } else if !input.isEmpty {
+                    Text("Введи полный номер ошибки с буквой или пятизначный номер VAG.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Справочник ошибок")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct DtcAlternatives: View {
+    let key: String
+    @ObservedObject private var reference = DtcReference.shared
+
+    var body: some View {
+        if let other = reference.alternative(key) {
+            DisclosureGroup("Дополнительное описание") {
+                Text(other)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .font(.footnote)
+        }
+        let variants = reference.subcodes(of: key)
+        if !variants.isEmpty {
+            DisclosureGroup("Подтипы в справочнике (\(variants.count))") {
+                Text("Это варианты для уточнения кода, а не дополнительные ошибки автомобиля.")
+                    .foregroundStyle(.secondary)
+                ForEach(variants, id: \.self) { item in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item).font(.footnote.monospaced().bold())
+                        Text(reference.description(for: item))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+                    .textSelection(.enabled)
+                }
+            }
+            .font(.footnote)
+        }
+    }
+}
+
 private struct DtcCard: View {
     let code: DtcEntry
     @ObservedObject private var reference = DtcReference.shared
@@ -371,6 +456,7 @@ private struct DtcCard: View {
                 Text("Справочник VAG · значение зависит от версии блока")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            DtcAlternatives(key: code.code)
             DisclosureGroup("Технические данные") {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(code.source)
