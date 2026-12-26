@@ -1,4 +1,4 @@
-name: build-ipa
+name: Cayenne OBD ipa
 
 on:
   push:
@@ -12,7 +12,7 @@ jobs:
 
       - name: Check address coverage and ECU replies
         run: |
-          xcrun swiftc Sources/{AddressSweep,Dtc,EcuDef,Elm,Me7Link}.swift Tests/AddressSweepChecks.swift -o "$RUNNER_TEMP/check-sweep"
+          xcrun swiftc Sources/{AddressSweep,Dtc,Elm,Me7Link}.swift Tests/AddressSweepChecks.swift -o "$RUNNER_TEMP/check-sweep"
           "$RUNNER_TEMP/check-sweep"
 
       - name: Generate Xcode project
@@ -24,17 +24,39 @@ jobs:
 
       - name: Build (unsigned, Sideloadly signs it with your Apple ID)
         run: |
-          xcodebuild -project ME7Mobile.xcodeproj -target ME7Mobile -configuration Release \
+          xcodebuild -project CayenneOBD.xcodeproj -target CayenneOBD -configuration Release \
             -sdk iphoneos SYMROOT="$PWD/build" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
 
       - name: Package IPA
         run: |
           mkdir Payload
-          cp -R build/Release-iphoneos/ME7Mobile.app Payload/
-          zip -qr ME7Mobile.ipa Payload
+          cp -R build/Release-iphoneos/CayenneOBD.app Payload/
+          zip -qr CayenneOBD.ipa Payload
+
+      - name: Verify iPhone package
+        run: |
+          python3 - <<'PY'
+          import hashlib, plistlib, zipfile
+          from pathlib import Path
+          ipa = Path("CayenneOBD.ipa")
+          with zipfile.ZipFile(ipa) as z:
+              assert z.testzip() is None
+              root = "Payload/CayenneOBD.app/"
+              info = plistlib.loads(z.read(root+"Info.plist"))
+              assert info["CFBundleIdentifier"] == "com.oleg.cayenneobd"
+              assert info["CFBundleDisplayName"] == "Cayenne OBD"
+              assert info["MinimumOSVersion"] == "16.0"
+              assert info["NSLocalNetworkUsageDescription"] and info["UIDeviceFamily"] == [1]
+              assert "iPhoneOS" in info["CFBundleSupportedPlatforms"]
+              assert z.getinfo(root+info["CFBundleExecutable"]).file_size > 0
+              assert z.getinfo(root+"Assets.car").file_size > 0
+              assert not any(n.lower().endswith((".ecu", ".cfg", ".csv", ".log", ".tsv", ".db")) for n in z.namelist())
+              print("Verified", info["CFBundleIdentifier"], info["CFBundleShortVersionString"], info["CFBundleVersion"])
+              print("SHA256", hashlib.sha256(ipa.read_bytes()).hexdigest())
+          PY
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ME7Mobile-ipa
-          path: ME7Mobile.ipa
+          name: CayenneOBD-ipa
+          path: CayenneOBD.ipa

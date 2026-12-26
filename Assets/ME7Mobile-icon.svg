@@ -26,8 +26,8 @@
 </g>
 <path d="M512 441L624 338" stroke="url(#needle)" stroke-width="18" stroke-linecap="round"/>
 <circle cx="512" cy="441" r="27" fill="#f5fbff"/><circle cx="512" cy="441" r="12" fill="#1d7181"/>
-<text x="512" y="696" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="104" font-weight="800" letter-spacing="7" fill="#f4fbff">ME7</text>
+<text x="512" y="696" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="104" font-weight="800" letter-spacing="7" fill="#f4fbff">OBD</text>
 <path d="M367 728h290" stroke="url(#edge)" stroke-width="7" stroke-linecap="round"/>
-<text x="512" y="778" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="25" font-weight="700" letter-spacing="8" fill="#8fb8c5">ENGINE LOGGER</text>
+<text x="512" y="778" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="25" font-weight="700" letter-spacing="8" fill="#8fb8c5">CAYENNE</text>
 <circle cx="737" cy="256" r="17" fill="#54f3e6"/><circle cx="737" cy="256" r="31" fill="#54f3e6" opacity=".18"/>
 </svg>

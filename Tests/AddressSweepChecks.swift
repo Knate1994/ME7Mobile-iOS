@@ -23,7 +23,7 @@ enum AddressSweepChecks {
         }
         precondition(!plan.contains { $0.rate != nil && $0.address == 0xF1 })
         let firstFastPass = plan.prefix { $0 != SweepRoute(address: 0x00, mode: .fast(.standard)) }
-        precondition([0x05, 0x09, 0x46].allSatisfy { address in firstFastPass.contains { $0.address == address } })
+        precondition([0xC4, 0xA4, 0xA2].allSatisfy { address in firstFastPass.contains { $0.address == address } })
 
         func framed(_ bytes: [Int]) -> [Int] { bytes + [bytes.reduce(0, +) & 0xFF] }
         let data = [0x5A, 0x9B] + "7L6 937 049 N".utf8.map(Int.init)
@@ -59,9 +59,48 @@ enum AddressSweepChecks {
         let seat = "7L0959760   Sitzverstellung".utf8.map { Int($0) }
         precondition(Dtc.identifyModule(seat, kLineAddress: 0xA2) == nil)
         precondition(Dtc.identifyModule(seat) == nil)
-        precondition(!DtcModule.seatDriver.isBase && !DtcModule.seatPassenger.isBase)
-        precondition(DtcModule.wipers.fastInitTargets.contains(0x68))
+        precondition(DtcModule.seatAdjustment.isBase && DtcModule.seatPassenger.isBase)
+        precondition(DtcModule.wipers.fastInitTargets == [0xA6])
         precondition(!DtcModule.onboardSupply.matchesIdentification("7L5937049CA".utf8.map(Int.init)))
+        let catalog = DtcModule.allCases
+        precondition(catalog.count == 41 && Set(catalog.map(\.address)).count == 41)
+        precondition(catalog.filter(\.isBase).count == 18)
+        precondition(Set(catalog.compactMap(\.physical)).count == 40)
+        precondition(Set(catalog.compactMap(\.tp20)).count == 38)
+        precondition(catalog.filter { $0.clearPart != nil }.count == 8)
+        precondition(DtcModule.transferCase.address == 0x22 && DtcModule.transferCase.physical == 0x1C)
+        precondition(DtcModule.positionSensor.physical == 0x69 && DtcModule.positionSensor.address == 0x1C)
+        precondition(DtcModule.absEsp.slow == 0x83 && DtcModule.absEsp.tp20 == 3)
+        precondition(DtcModule.suspension.tp20 == 4 && DtcModule.suspension.physical == 0x38)
+        precondition(DtcModule.immobilizer.physical == 0xC0 && DtcModule.kessy.physical == 0xC4)
+        precondition(DtcModule.mediaPlayer.physical == nil && DtcModule.mediaPlayer.tp20 == 0x54)
+        precondition(DtcModule.seatPassenger.physical == 0xA5)
+        precondition(Dtc.identifyModule(seat, kLineAddress: 0xA5) == .seatPassenger)
+        precondition(DtcModule.engine.dtcCommand == "1800FF00")
+        precondition(DtcModule.transmission.dtcCommand == "1802FF00")
+        precondition(Dtc.entries(from: [0x58,0], module: .engine)?.isEmpty == true)
+        precondition(Dtc.entries(from: [0x58,1,0x05,0x61,0x22], module: .engine)?.first?.code == "P0561")
+        precondition(Dtc.entries(from: [0x58,1,0x04,0xC1,0xE1], module: .airbag)?.first?.code == "01217")
+        precondition(Dtc.entries(from: [0x58,1,0x05], module: .absEsp) == nil)
+        precondition(Dtc.entries(from: [0x58,0,0x58,0], module: .absEsp) == nil)
+        precondition(Dtc.entries(from: [0x58,1,0x37,0x4C,0x35], module: .climate) == nil)
+        precondition(Dtc.entries(from: [0x7F,0x18,0x78], module: .engine) == nil)
+        let single = "7E9 02 43 00\n7E8 04 43 01 01 33 00 00 00"
+        precondition(Dtc.canPayload(single, from: 0x7E8) == [0x43,1,1,0x33])
+        precondition(Dtc.canPayload(single, from: 0x7EA) == nil)
+        let multi = "7E8 10 0A 43 04 05 61 04 41\n7E8 21 01 33 C1 23 00 00 00"
+        let joined = Dtc.canPayload(multi, from: 0x7E8) ?? []
+        precondition(Dtc.obdEntries(joined)?.map(\.code) == ["P0561","P0441","P0133","U0123"])
+        precondition(Dtc.canPayload(multi.replacingOccurrences(of:" 21 ",with:" 22 "), from: 0x7E8) == nil)
+        precondition(Dtc.canPayload("7E8 10 0A 43 04 05 61 04 41", from: 0x7E8) == nil)
+        precondition(Dtc.obdEntries([0x43,0])?.isEmpty == true)
+        precondition(Dtc.obdEntries([0x43,1]) == nil)
+        let identity = [0x5A,0x9B] + "8TE2ASN300000045".utf8.map { Int($0) }
+        precondition(DtcModule.engine.permitsClear(identity))
+        precondition(!DtcModule.engine.permitsClear(Array(identity.dropLast())))
+        precondition(!DtcModule.airbag.permitsClear(identity))
+        precondition(!DtcModule.transmission.permitsClear(identity))
+        precondition(!DtcModule.engine.permitsClear([0x5A,0x91] + Array(identity.dropFirst(2))))
         print("Verified \(plan.count) unique routes, 256 diagnostic address values, KWP reply validation and ECU identification.")
     }
 }

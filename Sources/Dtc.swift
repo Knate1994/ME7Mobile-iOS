@@ -3,165 +3,177 @@ import Foundation
 enum DtcModule: String, CaseIterable, Identifiable, Hashable {
     case engine
     case transmission
+    case transferCase
     case absEsp
     case suspension
-    case kessy
-    case seatPassenger
-    case climate
-    case onboardSupply
-    case cruiseControl
-    case distanceControl
-    case airbag
-    case steeringColumn
-    case cluster
-    case auxHeater
     case gateway
-    case transferCase
-    case awdControl
-    case leftHeadlight
-    case diffLock
-    case seatDriver
-    case seatAdjustment
-    case navigation
-    case rightHeadlight
-    case laneAssist
-    case comfort
-    case amplifier
-    case headlightRange
-    case radio
-    case tvTuner
-    case steeringAngle
-    case tirePressure
-    case wipers
-    case towBar
-    case rearCamera
-    case tailgate
-    case seatPassengerAlt
-    case telematics
+    case cluster
+    case onboardSupply
+    case climate
     case parkAssist
+    case steeringColumn
+    case seatAdjustment
+    case wipers
+    case airbag
+    case leftHeadlight
+    case rightHeadlight
+    case comfort
+    case seatPassenger
+    case tirePressure
+    case auxHeater
+    case tailgate
+    case headlightRange
+    case towBar
+    case navigation
+    case radio
+    case amplifier
+    case digitalRadio
+    case rearCamera
+    case telematics
     case phone
-    case mostGateway
+    case stabilizers
+    case laneAssist
+    case immobilizer
+    case kessy
+    case roofConsole
+    case diffLock
+    case tvTuner
+    case positionSensor
+    case distanceControl
+    case engine2
+    case mediaPlayer
 
     var id: String { rawValue }
-    static let mk25PhysicalAddress = 0x28
 
+    // VW75x_7L (3,5,6,7,8,9) cross-checked against Kai Diagnostic.
+    // CAN-only Media 3 uses its TP2.0 node as catalog key. TP1.6 only on 0x200 setup.
     private struct Info {
-        let title: String
-        let symbol: String
-        let address: Int
-        var subtitle: String? = nil
-        var fastInit: [Int]? = nil
-        var hint: String? = nil
-        var identificationNumber: String? = nil
+        let title, symbol: String
+        let key: Int
+        let physical, slow, tp20, tp16: Int?
+        let seenOn955: Bool
+        init(_ title: String, _ symbol: String, _ key: Int, _ physical: Int?, _ slow: Int?,
+             _ tp20: Int?, _ tp16: Int?, _ seenOn955: Bool) {
+            self.title = title
+            self.symbol = symbol
+            self.key = key
+            self.physical = physical
+            self.slow = slow
+            self.tp20 = tp20
+            self.tp16 = tp16
+            self.seenOn955 = seenOn955
+        }
     }
 
     private var info: Info {
         switch self {
-        case .engine:
-            return Info(title: "Двигатель", symbol: "fuelpump.fill", address: 0x01,
-                        subtitle: "Bosch ME7.1.1 · адрес 01", fastInit: [0x10, 0x01])
-        case .transmission:
-            return Info(title: "АКПП", symbol: "gearshape.fill", address: 0x02,
-                        subtitle: "Aisin 09D · отвечает на адресе 1A", fastInit: [0x1A, 0x02],
-                        hint: "Трасса 2026-11-14: коробка 09D (ID 09D927750AK) отвечает fast init на физическом адресе 0x1A; на «справочном» 0x02 молчит.")
-        case .absEsp:
-            return Info(title: "ABS / ESP (PSM)", symbol: "car.fill", address: 0x03,
-                        subtitle: "MK25 · K-line 0x\(hx(Self.mk25PhysicalAddress))",
-                        fastInit: [Self.mk25PhysicalAddress], identificationNumber: "7L0 907 379 C")
-        case .suspension:
-            return Info(title: "Пневмоподвеска", symbol: "arrow.up.and.down", address: 0x34,
-                        subtitle: "LUFTFDR/CDC · адреса 38/39", fastInit: [0x38, 0x39, 0x34],
-                        hint: "Трасса 2026-11-14: блок 7L0907553E (LUFTFDR.-CDC) отвечает fast init на адресах 0x38 и 0x39; ответ может начинаться с 7F 1A 78 — финальный ID приходит следующим кадром.")
-        case .cluster:
-            return Info(title: "Приборная панель", symbol: "speedometer", address: 0x17,
-                        subtitle: "KOMBI · адрес 17, физический 61", fastInit: [0x61, 0x17])
-        case .transferCase:
-            return Info(title: "Раздаточная коробка", symbol: "gear", address: 0x1C,
-                        subtitle: "TRANSFERCASE · адрес 1C", fastInit: [0x1C, 0x22])
-        case .kessy: return Info(title: "KESSY · доступ и запуск", symbol: "key.fill", address: 0x05,
-                                 fastInit: [0xC4, 0x05], identificationNumber: "3D0 909 135 K")
-        case .seatPassenger: return Info(title: "Память пассажирского сиденья", symbol: "person.fill", address: 0x06)
-        case .climate: return Info(title: "Климат-контроль", symbol: "fan.fill", address: 0x08,
-                                   fastInit: [0x98, 0x08], identificationNumber: "7L5 907 040 AF")
-        case .onboardSupply: return Info(title: "BCM · бортовая электрика", symbol: "bolt.fill", address: 0x09,
-                                         fastInit: [0xA4, 0x09], identificationNumber: "7L5 937 049 C")
-        case .cruiseControl: return Info(title: "Круиз-контроль", symbol: "timer", address: 0x11)
-        case .distanceControl: return Info(title: "Контроль дистанции", symbol: "dot.radiowaves.left.and.right", address: 0x13)
-        case .airbag: return Info(title: "Airbag / SRS", symbol: "shield.fill", address: 0x15,
-                                  subtitle: "Airbag 8.4E · адрес 58", fastInit: [0x58, 0x15])
-        case .steeringColumn: return Info(title: "Электроника рулевой колонки", symbol: "steeringwheel", address: 0x16,
-                                          subtitle: "Lenksäulenmodul · адрес 30", fastInit: [0x30, 0x16])
-        case .auxHeater: return Info(title: "Дополнительный отопитель", symbol: "flame.fill", address: 0x18)
-        case .gateway: return Info(title: "CAN-шлюз", symbol: "arrow.triangle.branch", address: 0x19,
-                                   subtitle: "Gateway K<>CAN · адрес 40", fastInit: [0x40, 0x19])
-        case .awdControl: return Info(title: "Раздаточная коробка / AWD (0x22)", symbol: "arrow.triangle.swap", address: 0x22)
-        case .leftHeadlight: return Info(title: "Левая фара", symbol: "headlight.high.beam.fill", address: 0x29)
-        case .diffLock: return Info(title: "Блокировка дифференциала", symbol: "lock.rotation", address: 0x32)
-        case .seatDriver: return Info(title: "Память водительского сиденья", symbol: "person.fill", address: 0x36)
-        case .seatAdjustment:
-            // The trace identifies this physical K-line target but does not identify the seat side.
-            return Info(title: "Регулировка сиденья", symbol: "person.fill", address: 0xA1,
-                        identificationNumber: "7L0 959 760")
-        case .navigation: return Info(title: "Навигация / PCM", symbol: "map.fill", address: 0x37)
-        case .rightHeadlight: return Info(title: "Правая фара", symbol: "headlight.high.beam.fill", address: 0x39)
-        case .laneAssist: return Info(title: "Ассистент перестроения", symbol: "road.lanes", address: 0x3C)
-        case .comfort: return Info(title: "Комфорт / центральный замок", symbol: "house.fill", address: 0x46)
-        case .amplifier: return Info(title: "Усилитель аудиосистемы", symbol: "speaker.wave.3.fill", address: 0x47)
-        case .headlightRange: return Info(title: "Корректор фар", symbol: "flashlight.on.fill", address: 0x55)
-        case .radio: return Info(title: "Радио", symbol: "antenna.radiowaves.left.and.right", address: 0x56)
-        case .tvTuner: return Info(title: "ТВ-тюнер", symbol: "tv.fill", address: 0x57)
-        case .steeringAngle: return Info(title: "Датчик угла поворота руля", symbol: "rotate.right.fill", address: 0x64)
-        case .tirePressure: return Info(title: "Контроль давления шин", symbol: "exclamationmark.circle", address: 0x65)
-        case .wipers: return Info(title: "Стеклоочистители", symbol: "drop.fill", address: 0x68,
-                                  fastInit: [0xA6, 0x68], identificationNumber: "7L0 955 119 F")
-        case .towBar: return Info(title: "Фаркоп / прицеп", symbol: "link", address: 0x69)
-        case .rearCamera: return Info(title: "Камера заднего вида", symbol: "camera.fill", address: 0x6C)
-        case .tailgate: return Info(title: "Электропривод задней двери", symbol: "rectangle.portrait.and.arrow.forward", address: 0x6D)
-        case .seatPassengerAlt: return Info(title: "Память пассажирского сиденья (0x6E)", symbol: "person.fill", address: 0x6E)
-        case .telematics: return Info(title: "Телематика", symbol: "network", address: 0x75)
-        case .parkAssist: return Info(title: "Парктроники ParkAssist", symbol: "parkingsign.circle.fill", address: 0x76,
-                                      subtitle: "Einparkhilfe · адрес 60", fastInit: [0x60, 0x76])
-        case .phone: return Info(title: "Телефон", symbol: "phone.fill", address: 0x77)
-        case .mostGateway: return Info(title: "MOST-шлюз · Cayenne", symbol: "point.3.connected.trianglepath.dotted", address: 0x82)
+        // Title, icon, catalog key, KWP target, 5-baud byte, TP2.0, TP1.6, prior KKL reply.
+        case .engine: return Info("Двигатель", "fuelpump.fill", 0x01, 0x10, 0x01, 0x01, nil, true)
+        case .transmission: return Info("АКПП · Tiptronic", "gearshape.fill", 0x02, 0x1A, 0x02, 0x02, nil, true)
+        case .transferCase: return Info("Раздаточная коробка", "gear", 0x22, 0x1C, 0xA2, 0x0A, nil, true)
+        case .absEsp: return Info("ABS / PSM", "car.fill", 0x03, 0x28, 0x83, 0x03, 0x03, true)
+        case .suspension: return Info("Пневмоподвеска", "arrow.up.and.down", 0x34, 0x38, 0x34, 0x04, 0x04, true)
+        case .gateway: return Info("Шлюз K ↔ CAN", "arrow.triangle.branch", 0x19, 0x40, 0x19, 0x1F, nil, true)
+        case .cluster: return Info("Приборная панель", "speedometer", 0x17, 0x61, 0x97, 0x07, nil, true)
+        case .onboardSupply: return Info("Бортовая сеть", "bolt.fill", 0x09, 0xA4, 0x89, 0x20, nil, true)
+        case .climate: return Info("Климат-контроль", "fan.fill", 0x08, 0x98, 0x08, 0x2C, nil, true)
+        case .parkAssist: return Info("Парктроник", "parkingsign.circle.fill", 0x76, 0x60, 0x76, 0x2D, nil, true)
+        case .steeringColumn: return Info("Рулевая колонка", "steeringwheel", 0x16, 0x30, 0x16, 0x2A, nil, true)
+        case .seatAdjustment: return Info("Сиденье водителя", "person.fill", 0x36, 0xA1, 0xB6, 0x26, nil, true)
+        case .wipers: return Info("Передние дворники", "drop.fill", 0x68, 0xA6, 0x68, 0x32, nil, true)
+        case .airbag: return Info("Подушки SRS", "shield.fill", 0x15, 0x58, 0x15, 0x05, 0x05, true)
+        case .leftHeadlight: return Info("Фары HBA · общий адрес", "lightbulb.fill", 0x29, 0x71, 0x29, 0x38, nil, true)
+        case .rightHeadlight: return Info("Фары HBA · второй адрес", "lightbulb.fill", 0x39, 0x72, 0xB9, 0x39, nil, false)
+        case .comfort: return Info("Центральный блок комфорта", "house.fill", 0x46, 0xA2, 0x46, nil, nil, false)
+        case .seatPassenger: return Info("Сиденье пассажира", "person.fill", 0x06, 0xA5, 0x86, 0x35, nil, true)
+        case .tirePressure: return Info("Давление в шинах", "exclamationmark.circle", 0x65, 0x3A, 0xE5, 0x29, nil, false)
+        case .auxHeater: return Info("Автономный отопитель", "flame.fill", 0x18, 0x99, 0x98, 0x2F, nil, false)
+        case .tailgate: return Info("Дверь багажника", "rectangle.portrait.and.arrow.forward", 0x6D, 0xB2, 0x6D, 0x34, nil, false)
+        case .headlightRange: return Info("Корректор света", "flashlight.on.fill", 0x55, 0x70, 0xD5, 0x06, 0x06, false)
+        case .towBar: return Info("Электрика прицепа", "link", 0x69, 0x41, 0xE9, 0x43, nil, false)
+        case .navigation: return Info("Навигация", "map.fill", 0x37, 0x62, 0x37, 0x5B, nil, false)
+        case .radio: return Info("Радио", "antenna.radiowaves.left.and.right", 0x56, 0x80, 0xD6, 0x52, nil, false)
+        case .amplifier: return Info("Аудиосистема", "speaker.wave.3.fill", 0x47, 0x81, 0xC7, 0x53, nil, false)
+        case .digitalRadio: return Info("Цифровой тюнер", "radio.fill", 0x0F, 0x88, 0x8F, 0x4F, nil, false)
+        case .rearCamera: return Info("Камера заднего вида", "camera.fill", 0x6C, 0x6A, 0xEC, 0x49, nil, false)
+        case .telematics: return Info("Телематика", "network", 0x75, 0x90, 0x75, 0x55, nil, false)
+        case .phone: return Info("Телефон", "phone.fill", 0x77, 0x91, 0xF7, 0x5A, nil, false)
+        case .stabilizers: return Info("Стабилизаторы PDCC / ORS", "car.fill", 0x64, 0x20, 0x64, nil, 0x19, false)
+        case .laneAssist: return Info("Ассистент перестроения", "road.lanes", 0x3C, 0x6B, 0xBC, 0x1C, 0x1C, false)
+        case .immobilizer: return Info("Иммобилайзер", "lock.fill", 0x25, 0xC0, 0x25, 0x14, nil, true)
+        case .kessy: return Info("Доступ и запуск KESSY", "key.fill", 0x05, 0xC4, 0x85, 0x31, nil, true)
+        case .roofConsole: return Info("Потолочная консоль", "rectangle.topthird.inset.filled", 0x6E, 0x68, 0x6E, 0x3D, nil, false)
+        case .diffLock: return Info("Блокировка дифференциала", "lock.rotation", 0x32, 0x18, 0x32, 0x18, nil, false)
+        case .tvTuner: return Info("Телетюнер", "tv.fill", 0x57, 0x82, 0x57, 0x57, nil, false)
+        case .positionSensor: return Info("Датчик положения", "location.fill", 0x1C, 0x69, 0x1C, 0x40, nil, false)
+        case .distanceControl: return Info("Адаптивный круиз", "dot.radiowaves.left.and.right", 0x13, 0x29, 0x13, 0x0B, 0x0B, false)
+        case .engine2: return Info("Второй ЭБУ двигателя", "cpu", 0x11, 0x11, 0x91, nil, nil, false)
+        case .mediaPlayer: return Info("Медиапроигрыватель 3", "play.circle.fill", 0x54, nil, nil, 0x54, nil, false)
         }
     }
 
     var title: String { info.title }
-    var subtitle: String {
-        if let subtitle = info.subtitle { return subtitle }
-        if let number = identificationNumber { return "\(number) · K-line 0x\(hx(fastInitTargets[0]))" }
-        return "KWP2000 · адрес \(target)"
+    var symbol: String { info.symbol }
+    var address: Int { info.key }
+    var target: String { hx(address) }
+    var physical: Int? { info.physical }
+    var slow: Int? { info.slow }
+    var tp20: Int? { info.tp20 }
+    var tp16: Int? { info.tp16 }
+    // Standard OBD-CAN request IDs seen in the 7L ISO layers.
+    var obdID: Int? {
+        switch self {
+        case .engine: return 0x7E0
+        case .transmission: return 0x7E1
+        case .engine2: return 0x7E2
+        default: return nil
+        }
     }
-    var identificationNumber: String? { info.identificationNumber }
+    var fastInitTargets: [Int] { physical.map { [$0] } ?? [] }
+    var isBase: Bool { info.seenOn955 }
+    var lighting: Bool { self == .leftHeadlight || self == .rightHeadlight }
+    var subtitle: String {
+        if let physical { return "VAG \(target)  ·  KWP \(hx(physical))" }
+        return "CAN TP2.0  ·  \(target)"
+    }
+    var sessions: [String] { ["1089", "1086", "1003", "-"] }
+    var identificationNumber: String? {
+        switch self {
+        case .absEsp: return "7L0 907 379 C"
+        case .climate: return "7L5 907 040 AF"
+        case .onboardSupply: return "7L5 937 049 C"
+        case .wipers: return "7L0 955 119 F"
+        case .seatAdjustment, .seatPassenger: return "7L0 959 760"
+        case .kessy, .immobilizer: return "3D0 909 135 K"
+        default: return nil
+        }
+    }
+    // Only controller families with a verified 54 FF 00 / 58 reply pair in Kai Diagnostic.
+    var clearPart: String? {
+        switch self {
+        case .engine: return "8TE2ASN30000"
+        case .transmission: return "09D927750AK"
+        case .transferCase: return "0AD927755AA"
+        case .absEsp: return "7L0907379C"
+        case .suspension: return "7L0907553E"
+        case .cluster: return "7L5920980C"
+        case .onboardSupply: return "7L5937049C"
+        case .parkAssist: return "7L0919283C"
+        default: return nil
+        }
+    }
+    func permitsClear(_ id: [Int]) -> Bool {
+        guard let part = clearPart, id.count >= 18, id.starts(with: [0x5A,0x9B]) else { return false }
+        let raw = id[2..<14]
+        guard raw.allSatisfy({ (0x20...0x7E).contains($0) }) else { return false }
+        return String(decoding: raw.map { UInt8($0) }, as: UTF8.self).trimmingCharacters(in: .whitespaces) == part
+    }
+    var dtcCommand: String { self == .engine ? "1800FF00" : "1802FF00" }
     func matchesIdentification(_ payload: [Int]) -> Bool {
         guard let number = identificationNumber else { return false }
         let pattern = "^" + number.split(separator: " ").joined(separator: "[ -]*") + "(?![A-Z0-9])"
         let text = String(decoding: payload.map { UInt8(clamping: $0) }, as: UTF8.self)
         return text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
-    }
-    var symbol: String { info.symbol }
-    /// Diagnostic profile address, or the verified physical address for a K-line-only entry.
-    var address: Int { info.address }
-    /// VAG/KWP target address used in physical ECU requests.
-    var target: String { hx(info.address) }
-    /// Physical fast-init addresses tried before the 5-baud init on the logical address.
-    var fastInitTargets: [Int] { info.fastInit ?? [info.address] }
-    var sessions: [String] { ["1089", "1086", "1003", "-"] }
-    var protocolHint: String? { info.hint }
-
-    /// Modules confirmed on this Cayenne and always visible on the errors screen.
-    var isBase: Bool {
-        switch self {
-        case .engine, .transmission, .absEsp, .suspension, .transferCase, .wipers,
-             .steeringColumn, .gateway, .airbag, .parkAssist, .cluster,
-             .kessy, .climate, .onboardSupply, .seatAdjustment: return true
-        default: return false
-        }
-    }
-
-    /// Module that owns this logical address in the Cayenne 955 scan profile.
-    static func module(forAddress address: Int) -> DtcModule? {
-        DtcModule.allCases.first { $0.address == address }
     }
 }
 
@@ -171,7 +183,7 @@ struct DtcEntry: Identifiable, Hashable {
     let rawWord: String
     let status: Int
     var id: String { "\(rawWord)-\(String(format: "%02X", status))" }
-    var statusText: String { String(format: "Статус 0x%02X", status) }
+    var statusText: String { status < 0 ? "OBD-II · 03" : String(format: "Статус 0x%02X", status) }
 }
 
 struct ModuleDiagnostic {
@@ -181,63 +193,16 @@ struct ModuleDiagnostic {
     var dtcState: LinkState = .idle
     var dtcText = "Ошибки не прочитаны"
     var codes: [DtcEntry] = []
+    var canClear = false
 }
 
-/// Known Porsche 955 systems and common VAG diagnostic addresses to probe.
-/// Several addresses are equipment-dependent or aliases used by different generations.
 struct BlockScanTarget: Identifiable, Hashable {
-    let address: Int
-    let title: String
-    /// Physical KWP fast-init targets used by some ECUs for this logical module.
-    let fastInitTargets: [Int]
-
-    init(address: Int, title: String, fastInitTargets: [Int]? = nil) {
-        self.address = address
-        self.title = title
-        self.fastInitTargets = fastInitTargets ?? [address]
-    }
-
-    init(_ module: DtcModule) {
-        self.init(address: module.address, title: module.title, fastInitTargets: module.fastInitTargets)
-    }
-
+    let module: DtcModule
+    var title: String { module.title }
+    var address: Int { module.address }
+    var addressText: String { module.target }
     var id: Int { address }
-    var addressText: String { String(format: "%02X", address) }
-
-    /// Curated from the Touareg 7L scan profile, minus the blocks confirmed by the
-    /// 2026-11-14 Cayenne traces — those moved to the errors screen with their proven
-    /// physical addresses (АКПП 0x1A, рулевая колонка 0x30, пневма 0x38/0x39, шлюз 0x40,
-    /// Airbag 0x58, парктроник 0x60, приборка 0x61) and are no longer probed here.
-    static let cayenne955: [BlockScanTarget] = [
-        .init(.absEsp),
-        .init(.kessy),
-        .init(address: 0x06, title: "Память пассажирского сиденья"),
-        .init(.climate),
-        .init(.onboardSupply),
-        .init(address: 0x11, title: "Круиз-контроль · дополнительный ЭБУ"),
-        .init(address: 0x13, title: "Контроль дистанции"),
-        .init(address: 0x18, title: "Дополнительный отопитель"),
-        .init(address: 0x22, title: "Раздаточная коробка / AWD"),
-        .init(address: 0x29, title: "Левая фара"),
-        .init(address: 0x32, title: "Блокировка дифференциала"),
-        .init(address: 0x36, title: "Память водительского сиденья"),
-        .init(address: 0x37, title: "Навигация / PCM"),
-        .init(address: 0x3C, title: "Ассистент перестроения"),
-        .init(address: 0x46, title: "Комфорт / центральный замок"),
-        .init(address: 0x47, title: "Усилитель аудиосистемы"),
-        .init(address: 0x55, title: "Корректор фар"),
-        .init(address: 0x56, title: "Радио"),
-        .init(address: 0x57, title: "ТВ-тюнер"),
-        .init(address: 0x64, title: "Датчик угла поворота руля"),
-        .init(address: 0x65, title: "Контроль давления шин"),
-        .init(address: 0x69, title: "Фаркоп / прицеп"),
-        .init(address: 0x6C, title: "Камера заднего вида"),
-        .init(address: 0x6D, title: "Электропривод задней двери"),
-        .init(address: 0x6E, title: "Память пассажирского сиденья"),
-        .init(address: 0x75, title: "Телематика"),
-        .init(address: 0x77, title: "Телефон"),
-        .init(address: 0x82, title: "MOST-шлюз · Cayenne"),
-    ]
+    static let cayenne = DtcModule.allCases.map { BlockScanTarget(module: $0) }
 }
 
 enum BlockScanAttemptState: Equatable {
@@ -268,6 +233,50 @@ struct BlockScanResult: Identifiable, Equatable {
 /// KWP DTC words are ECU/manufacturer specific. Only verified mappings are decoded;
 /// all other values stay visible in their original hexadecimal form.
 enum Dtc {
+    // ATH1, ATD0 and CAF1. Discard frames from other responders and reject
+    // incomplete, duplicated or out-of-sequence ISO-TP data on the selected ID.
+    static func canPayload(_ input: String, from id: Int) -> [Int]? {
+        var size = 0, seq = 1
+        var data = [Int]()
+        for line in input.uppercased().split(separator: "\n") {
+            let frame = String(line.filter { !$0.isWhitespace })
+            guard frame.count >= 5, Int(frame.prefix(3), radix: 16) == id else { continue }
+            guard let bytes = hexBytes(String(frame.dropFirst(3))), bytes.count <= 8,
+                  let pci = bytes.first, size == 0 || data.count < size else { return nil }
+            switch pci >> 4 {
+            case 0:
+                guard size == 0, pci > 0, bytes.count >= 1+pci else { return nil }
+                size = pci
+                data = Array(bytes.dropFirst().prefix(size))
+            case 1:
+                guard size == 0, bytes.count == 8 else { return nil }
+                size = ((pci & 15) << 8) | bytes[1]
+                guard size > 7 && size <= 512 else { return nil }
+                data = Array(bytes.dropFirst(2))
+            case 2:
+                guard size > 7, (pci & 15) == seq, bytes.count >= 1+min(7,size-data.count) else { return nil }
+                data += bytes.dropFirst().prefix(size-data.count)
+                seq = (seq+1) & 15
+            default: return nil
+            }
+        }
+        return size > 0 && data.count == size ? data : nil
+    }
+
+    static func obdEntries(_ data: [Int]) -> [DtcEntry]? {
+        guard data.count >= 2, data[0] == 0x43, data.count == 2 + data[1]*2 else { return nil }
+        var result: [DtcEntry] = []
+        let systems = ["P","C","B","U"]
+        for n in 0..<data[1] {
+            let word = data[2+2*n]*256 + data[3+2*n]
+            guard (1...65535).contains(word) else { return nil }
+            let code = systems[word >> 14] + hx(word & 0x3FFF,4)
+            let label = engineCodes.values.first { $0.code == code }?.description ?? "Сохранённый код OBD-II"
+            result.append(DtcEntry(code: code, description: label, rawWord: hx(word,4), status: -1))
+        }
+        return result
+    }
+
     static func describe(_ hi: Int, _ lo: Int, _ status: Int) -> String {
         let word = hx(hi) + hx(lo)
         let decoded = decode(word, module: .engine)
@@ -277,7 +286,7 @@ enum Dtc {
     static func entries(from bytes: [Int], module: DtcModule) -> [DtcEntry]? {
         guard bytes.count >= 2, bytes[0] == 0x58 else { return nil }
         let count = bytes[1]
-        guard bytes.count >= 2 + count * 3 else { return nil }
+        guard bytes.count == 2 + count * 3, !(module == .climate && bytes.dropFirst(2).starts(with: [0x37,0x4C,0x35])) else { return nil }
         return (0..<count).map { index in
             let i = 2 + index * 3
             let word = hx(bytes[i]) + hx(bytes[i + 1])
@@ -307,7 +316,8 @@ enum Dtc {
                           encoding: .ascii)?.lowercased() ?? ""
         let rawText = String(decoding: payload.map { UInt8(clamping: $0) }, as: UTF8.self)
         let partNumber = text.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
-        if partNumber.contains("3d0909135") { return .kessy }
+        if partNumber.contains("3d0909135") { return kLineAddress == 0xC0 ? .immobilizer : .kessy }
+        if kLineAddress == 0xA5, DtcModule.seatPassenger.matchesIdentification(payload) { return .seatPassenger }
         if partNumber.contains("7l6937049") { return .onboardSupply }
         if rawText.range(of: #"7L0[ -]*907[ -]*379[ -]*C(?![A-Z])"#,
                          options: [.regularExpression, .caseInsensitive]) != nil { return .absEsp }
@@ -342,7 +352,15 @@ enum Dtc {
         if module == .engine, let known = engineCodes[word] {
             return (known.code, known.description)
         }
-        let prefix = module == .engine ? "VAG" : "Код блока"
+        if module != .engine, module != .engine2, let value = Int(word, radix: 16) {
+            let code = String(format: "%05d", value)
+            let labels = ["00907":"Ограничение нагрузки бортовой сети", "00459":"Блок отображения и управления J523",
+                          "01217":"Цепь боковой подушки водителя N199", "01314":"Блок управления двигателем",
+                          "01772":"Сигнал датчика давления G291", "01546":"Задний внутренний левый датчик парковки G204",
+                          "00437":"Задний внутренний правый датчик парковки G335", "01341":"Панель приборов J285"]
+            return (code, labels[code] ?? "Код блока в десятичном формате VAG")
+        }
+        let prefix = "VAG"
         return ("\(prefix) \(word)", "Для этого кода пока нет проверенной расшифровки")
     }
 
@@ -352,6 +370,7 @@ enum Dtc {
     }
 
     private static let engineCodes: [String: Code] = [
+        "0561": Code(code: "P0561", description: "Нестабильное напряжение питания"),
         "40E6": Code(code: "P0230", description: "Реле топливного насоса J17: неисправность электрической цепи"),
         "41B9": Code(code: "P0441", description: "Система вентиляции топливного бака: неверная пропускная способность"),
         "4919": Code(code: "P2281", description: "Утечка воздуха между ДМРВ и дроссельной заслонкой"),

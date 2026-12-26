@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 enum MainPage: Int, CaseIterable {
-    case errors, connection, logs, settings
+    case errors, connection, settings
 
     func neighbor(_ step: Int) -> MainPage {
         let pages = MainPage.allCases
@@ -14,7 +14,6 @@ enum MainPage: Int, CaseIterable {
         switch self {
         case .errors: return "Ошибки"
         case .connection: return "Подключение"
-        case .logs: return "Логи"
         case .settings: return "Настройки"
         }
     }
@@ -23,7 +22,6 @@ enum MainPage: Int, CaseIterable {
         switch self {
         case .errors: return "exclamationmark.triangle.fill"
         case .connection: return "car.fill"
-        case .logs: return "waveform.path.ecg"
         case .settings: return "slider.horizontal.3"
         }
     }
@@ -32,7 +30,6 @@ enum MainPage: Int, CaseIterable {
         switch self {
         case .errors: return Color(red: 0.64, green: 0.20, blue: 0.22)
         case .connection: return Color(red: 0.65, green: 0.28, blue: 0.08)
-        case .logs: return Color(red: 0.07, green: 0.40, blue: 0.42)
         case .settings: return Color(red: 0.33, green: 0.29, blue: 0.60)
         }
     }

@@ -10,6 +10,29 @@ struct ErrorsView: View {
     @ObservedObject var link: Me7Link
     let makeSettings: () -> Settings
     @State private var confirmClearAll = false
+    @State private var query = ""
+    private var filtered: [DtcModule] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return DtcModule.allCases.filter { m in
+            q.isEmpty || m.title.localizedCaseInsensitiveContains(q) || m.subtitle.localizedCaseInsensitiveContains(q)
+        }
+    }
+    private func tiles(_ modules: [DtcModule], title: String) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if !modules.isEmpty {
+                Text(title).font(.headline)
+                LazyVGrid(columns: columns, spacing: 11) {
+                    ForEach(modules) { module in
+                        NavigationLink(value: DiagnosticPage.module(module)) {
+                            ModuleTile(module: module, diagnostic: link.moduleDiagnostics[module] ?? ModuleDiagnostic())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(link.operationBusy)
+                    }
+                }
+            }
+        }
+    }
 
     private let columns = [GridItem(.flexible(), spacing: 11), GridItem(.flexible(), spacing: 11)]
 
@@ -31,7 +54,7 @@ struct ErrorsView: View {
                             Image(systemName: "trash.fill").font(.system(size: 17, weight: .bold))
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(link.clearAllState == .busy ? "Удаляем ошибки…" : "Удалить ошибки во всех блоках")
+                            Text(link.clearAllState == .busy ? "Удаляем ошибки…" : "Удалить ошибки в доступных блоках")
                                 .font(.system(size: 15, weight: .bold))
                                 .multilineTextAlignment(.leading)
                             if link.clearAllState != .busy {
@@ -49,29 +72,12 @@ struct ErrorsView: View {
                     .background(Color.red, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .disabled(link.elmState != .ok || link.clearAllState == .busy || link.blockScanState == .busy)
+                .disabled(link.elmState != .ok || link.operationBusy || link.clearableModules.isEmpty)
 
                 if link.clearAllState != .idle {
                     Label(link.clearAllText, systemImage: link.clearAllState == .ok ? "checkmark.circle.fill" : (link.clearAllState == .busy ? "arrow.triangle.2.circlepath" : "exclamationmark.triangle.fill"))
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(link.clearAllState == .ok ? Color.green : (link.clearAllState == .busy ? Color.orange : Color.red))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                LazyVGrid(columns: columns, spacing: 11) {
-                    ForEach(DtcModule.allCases.filter { $0.isBase || link.discovered.contains($0) }) { module in
-                        NavigationLink(value: DiagnosticPage.module(module)) {
-                            ModuleTile(module: module, diagnostic: link.moduleDiagnostics[module] ?? ModuleDiagnostic())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(link.clearAllState == .busy)
-                    }
-                }
-
-                if !link.discovered.isEmpty {
-                    Label("Блоки, ответившие при опросе, добавляются сюда автоматически: их можно подключить, прочитать и очистить. Повторный опрос уже найденные адреса пропускает.", systemImage: "checkmark.circle.badge.questionmark")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -103,10 +109,19 @@ struct ErrorsView: View {
                 .buttonStyle(.plain)
                 .disabled(link.clearAllState == .busy)
 
-                Label("Подключение к модулю проверяется отдельно. Если блок не отвечает, причина будет показана на его странице и записана в журнале.", systemImage: "info.circle")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                TextField("Блок или адрес в HEX", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                tiles(filtered.filter { link.discovered.contains($0) }, title: "Найдены в этом сеансе")
+                tiles(filtered.filter { $0.isBase && !link.discovered.contains($0) }, title: "Отвечали на тестовом 955")
+                tiles(filtered.filter { !$0.isBase && !link.discovered.contains($0) }, title: "По комплектации · справочник 7L")
+                if filtered.isEmpty { Text("Нет совпадений").foregroundStyle(.secondary) }
+                Label("Справочник 7L содержит возможные адреса. Наличие блока и доступность диагностики зависят от автомобиля и адаптера.", systemImage: "info.circle")
+                    .font(.footnote).foregroundStyle(.secondary)
+                DisclosureGroup("Другие системы 9PA") {
+                    Text("Варианты для отдельных комплектаций без проверенного адреса в этом профиле — задние двери, люк, датчик веса пассажира, магнитный датчик и отдельные модули фар. Автоматический опрос по имени для них недоступен.")
+                        .font(.footnote).foregroundStyle(.secondary).padding(.top, 6)
+                }
             }
             .padding(16)
         }
@@ -120,11 +135,11 @@ struct ErrorsView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .confirmationDialog("Удалить ошибки из всех блоков?", isPresented: $confirmClearAll, titleVisibility: .visible) {
-            Button("Удалить во всех блоках", role: .destructive) { link.clearAllDtc(makeSettings()) }
+        .confirmationDialog("Очистить выбранные блоки?", isPresented: $confirmClearAll, titleVisibility: .visible) {
+            Button("Очистить перечисленные блоки", role: .destructive) { link.clearAllDtc(makeSettings()) }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text("Приложение по очереди подключится к блокам: \(link.clearableModules.map(\.title).joined(separator: ", ")). Из каждого блока будут удалены сохранённые ошибки, если блок ответит и подтвердит команду.")
+            Text("Приложение по очереди подключится к блокам: \(link.clearableModules.map(\.title).joined(separator: ", ")). Очистка только после проверки номера блока и чтения ошибок. Возможна потеря стоп-кадров и сброс адаптаций двигателя.")
         }
     }
 }
@@ -175,11 +190,11 @@ struct ModuleErrorsView: View {
     }
 
     private var busy: Bool {
-        diagnostic.connectionState == .busy || diagnostic.dtcState == .busy
+        diagnostic.connectionState == .busy || diagnostic.dtcState == .busy || link.operationBusy
     }
 
     private var canConnect: Bool {
-        link.elmState == .ok && !link.logging && link.blockScanState != .busy && link.clearAllState != .busy
+        link.elmState == .ok && !link.operationBusy
     }
 
     var body: some View {
@@ -189,8 +204,16 @@ struct ModuleErrorsView: View {
                 StatusBox(state: diagnostic.connectionState, text: diagnostic.connectionText)
                 softwareCard
                 connectionButton
-                errorActions
-                dtcResults
+                if !module.lighting {
+                    errorActions
+                    if !diagnostic.canClear {
+                        Text("Доступно чтение. Очистка требует подтверждённого номера блока из профиля Кай Диагност.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    dtcResults
+                } else {
+                    Text("Только идентификация HBA. У двух фар может быть один адрес. Сторона по порядку ответа не определяется.").font(.footnote)
+                }
             }
             .padding(16)
         }
@@ -198,15 +221,15 @@ struct ModuleErrorsView: View {
         .navigationTitle(module.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .task(id: canConnect) {
-            guard module == .absEsp, canConnect, !busy else { return }
+        .task(id: link.elmState) {
+            guard module == .absEsp, canConnect, !busy, diagnostic.connectionState == .idle else { return }
             link.connectModule(module, makeSettings())
         }
         .confirmationDialog("Удалить ошибки из блока «\(module.title)»?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Удалить ошибки", role: .destructive) { link.clearDtc(module) }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text("Будут удалены коды только из выбранного блока. Сначала сохраните или сфотографируйте их, если они нужны для ремонта.")
+            Text("Будут удалены коды только из выбранного блока. Сохраните коды до очистки. Возможна потеря стоп-кадров и сброс адаптаций двигателя.")
         }
     }
 
@@ -268,7 +291,7 @@ struct ModuleErrorsView: View {
             }
             .buttonStyle(.bordered)
             .tint(.cyan)
-            .disabled(diagnostic.connectionState != .ok || busy)
+            .disabled(diagnostic.connectionState != .ok || !canConnect || busy)
 
             Button(role: .destructive) {
                 confirmClear = true
@@ -279,7 +302,7 @@ struct ModuleErrorsView: View {
                     .frame(height: 46)
             }
             .buttonStyle(.bordered)
-            .disabled(diagnostic.connectionState != .ok || diagnostic.dtcState != .ok || diagnostic.codes.isEmpty || busy)
+            .disabled(diagnostic.connectionState != .ok || diagnostic.dtcState != .ok || diagnostic.codes.isEmpty || !diagnostic.canClear || busy)
         }
     }
 
@@ -300,14 +323,14 @@ struct ModuleErrorsView: View {
             } else if diagnostic.dtcState == .fail {
                 emptyMessage(diagnostic.dtcText, symbol: "exclamationmark.triangle.fill", color: .red)
             } else if diagnostic.codes.isEmpty {
-                emptyMessage("Ошибок нет", symbol: "checkmark.circle.fill", color: .green)
+                emptyMessage(diagnostic.dtcText, symbol: "checkmark.circle.fill", color: .green)
             } else {
                 Label(diagnostic.dtcText, systemImage: "exclamationmark.circle.fill")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
-                ForEach(diagnostic.codes) { code in
-                    DtcCard(code: code)
+                ForEach(diagnostic.codes.indices, id: \.self) { i in
+                    DtcCard(code: diagnostic.codes[i])
                 }
             }
         }
@@ -358,7 +381,6 @@ private struct DtcCard: View {
 struct BlockScanView: View {
     @ObservedObject var link: Me7Link
     let makeSettings: () -> Settings
-    @State private var showingTraceShare = false
 
     private var scanning: Bool { link.blockScanState == .busy }
     private var sweeping: Bool { link.addressSweep.phase == .running }
@@ -380,9 +402,9 @@ struct BlockScanView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                sweepCard
                 explanationCard
                 scanButton
+                sweepCard
 
                 if link.blockScanTotal > 0 && !sweeping {
                     progressCard
@@ -404,36 +426,18 @@ struct BlockScanView: View {
         .navigationTitle("Тест блоков")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    link.prepareTraceExport()
-                    showingTraceShare = true
-                } label: {
-                    Image(systemName: "square.and.arrow.up")
-                }
-                .disabled(link.traceFileURL == nil)
-                .accessibilityLabel("Поделиться полной трассой")
-            }
-        }
-        .sheet(isPresented: $showingTraceShare) {
-            if let url = link.traceFileURL {
-                TraceShareSheet(items: [url])
-            }
-        }
-        .onAppear { link.noteBlockScanScreenOpened() }
     }
 
     private var explanationCard: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Label("Опрос по профилю Touareg 7L", systemImage: "waveform.path.ecg")
+            Label("Опрос 955 / 957 · профиль 7L", systemImage: "waveform.path.ecg")
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(.cyan)
-            Text("Выбери этот опрос для проверки блоков из справочника. Для каждого блока сохраняются маршрут и результат.")
+            Text("Проверка 41 адреса по комплектации. Результаты видны до отключения адаптера.")
                 .font(.subheadline)
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Зелёная отметка означает, что блок вернул идентификатор. Команды и ответы сохраняются в полной трассе.")
+            Text("Зелёная отметка означает, что получен паспорт или подтверждённый ответ OBD-II.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -470,7 +474,7 @@ struct BlockScanView: View {
             .background(scanning && !sweeping ? Color.orange : Color.cyan, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
         }
         .buttonStyle(.plain)
-        .disabled(sweeping || (link.elmState != .ok && !scanning) || link.logging || link.clearAllState == .busy)
+        .disabled(sweeping || (!scanning && (link.elmState != .ok || link.operationBusy)))
 
         if link.elmState != .ok && !scanning {
             Label("Сначала подключи ELM327 на главном экране.", systemImage: "exclamationmark.circle")
@@ -498,7 +502,7 @@ struct BlockScanView: View {
                     .background(sweeping ? Color.orange : Color.indigo, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
-            .disabled(!sweeping && (link.elmState != .ok || scanning || link.logging || link.clearAllState == .busy))
+            .disabled(!sweeping && (link.elmState != .ok || link.operationBusy))
             if report.phase != .idle {
                 ProgressView(value: Double(report.position), total: Double(SweepRoute.plan.count))
                 Text("Проверено адресов хотя бы одним способом: \(report.attemptedAddresses) / \(SweepRoute.addresses.count)")
@@ -659,16 +663,6 @@ private struct BlockScanResultCard: View {
         case .noResponse: return .red
         }
     }
-}
-
-private struct TraceShareSheet: UIViewControllerRepresentable {
-    let items: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 private func stateColor(_ state: LinkState) -> Color {

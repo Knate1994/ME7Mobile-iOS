@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct ME7MobileApp: App {
+struct CayenneOBDApp: App {
     var body: some Scene {
         WindowGroup { ContentView() }
     }

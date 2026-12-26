@@ -87,7 +87,7 @@ struct CayenneConnectionView: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                     }
-                    .disabled(link.elmState == .busy || link.logging || link.clearAllState == .busy || link.blockScanState == .busy)
+                    .disabled(link.elmState == .busy || link.operationBusy)
                     .accessibilityLabel(link.elmState == .busy ? "Адаптер ELM327" : "\(buttonTitle) ELM327")
                     .accessibilityValue(link.elmText)
                 }

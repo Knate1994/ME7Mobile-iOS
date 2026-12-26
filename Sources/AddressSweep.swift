@@ -66,8 +66,8 @@ struct SweepRoute: Hashable {
                 add(SweepRoute(address: target, mode: .fast(.standard)))
             }
             slowRoutes(logical: module.address, physical: module.fastInitTargets, rate: .standard).forEach(add)
-            add(SweepRoute(address: module.address, mode: .tp20))
-            add(SweepRoute(address: module.address, mode: .tp16))
+            if let id = module.tp20 { add(SweepRoute(address: id, mode: .tp20)) }
+            if let id = module.tp16 { add(SweepRoute(address: id, mode: .tp16)) }
         }
         for rate in SweepRate.allCases {
             for address in addresses {

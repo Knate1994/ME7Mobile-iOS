@@ -48,9 +48,7 @@ struct Response: CustomStringConvertible {
 }
 
 /// ELM327 over TCP (Wi-Fi adapters: 192.168.0.10:35000). Blocking calls, meant for one worker queue.
-/// Every exchange goes to `trace`.
 final class Elm {
-    private let trace: (String) -> Void
     private let onClosed: (Elm) -> Void
     private var conn: NWConnection?
     private struct TP16Channel {
@@ -78,8 +76,7 @@ final class Elm {
     private var closed = false
     private let dataSignal = DispatchSemaphore(value: 0)
 
-    init(trace: @escaping (String) -> Void, onClosed: @escaping (Elm) -> Void) {
-        self.trace = trace
+    init(onClosed: @escaping (Elm) -> Void) {
         self.onClosed = onClosed
     }
 
@@ -145,6 +142,9 @@ final class Elm {
     /// Sends a command, returns everything up to the '>' prompt (without it).
     func cmd(_ c: String, timeout: Double = 2) throws -> String {
         guard let conn = conn else { throw ElmError.closed }
+        guard !c.isEmpty, c.utf8.count <= 80, !c.contains("\r"), !c.contains("\n") else {
+            throw ElmError.connect("Некорректная команда адаптера")
+        }
         lock.lock(); buffer.removeAll(); let wasClosed = closed; lock.unlock()   // drop stale bytes
         if wasClosed { throw ElmError.closed }
         conn.send(content: Data((c + "\r").utf8), completion: .contentProcessed { _ in })
@@ -174,8 +174,8 @@ final class Elm {
                     deadline += 3
                     continue
                 }
-                lock.lock(); raw = buffer; buffer.removeAll(); lock.unlock()
-                break
+                close()
+                throw ElmError.closed
             }
             _ = dataSignal.wait(timeout: .now() + min(left, 0.1))
         }
@@ -185,8 +185,6 @@ final class Elm {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
-        let ms = Int(Date().timeIntervalSince(start) * 1000)
-        trace("> \(c)\n< \(r.isEmpty ? "(нет ответа)" : r)  [\(ms) мс]")
         return r
     }
 
@@ -351,7 +349,6 @@ final class Elm {
                     guard frame.errors.isEmpty, !frame.bytes.isEmpty else { return nil }
                     guard verifiedKLine else { return frame }
                     guard let data = SweepReply.kwpData(frame.bytes, from: route.address) else {
-                        trace("Опрос \(route.label): пропускаю кадр без корректного заголовка и контрольной суммы для этого адреса")
                         return nil
                     }
                     return Response(bytes: data, errors: [])
@@ -421,23 +418,19 @@ final class Elm {
             let frames = try sendCAN(id: 0x200, receiveId: ecuSetupId,
                                      data: [UInt8(target), 0xC0, UInt8(channelId)], timeout: 0.30)
             guard let reply = frames.first(where: { $0.id == ecuSetupId && $0.data.count >= 3 }) else {
-                trace(String(format: "\(label) ChS: CAN 200 → %02X C0 %02X, ответа нет", target, channelId))
                 continue
             }
             guard reply.data[0] == 0x00, reply.data[1] == 0xD0 else {
                 lastReason = String(format: "неожиданный Channel Acknowledge: CAN %03X %@", reply.id, reply.data.map { hx(Int($0)) }.joined(separator: " "))
-                trace("TP1.6: \(lastReason)")
                 continue
             }
 
             guard (0x40...0xBF).contains(Int(reply.data[2])) else {
                 lastReason = String(format: "ECU вернул недопустимый Channel ID 0x%02X", reply.data[2])
-                trace("TP1.6: \(lastReason)")
                 continue
             }
             let testerDataId = 0x700 + channelId
             let ecuDataId = 0x700 + Int(reply.data[2])
-            trace(String(format: "\(label) канал открыт: tester CAN %03X, ECU CAN %03X", testerDataId, ecuDataId))
 
             // Use a one-frame block to keep acknowledgements manageable over the ELM TCP bridge.
             // T1/T2/T4 are 1008 ms; T3 is 10.08 ms (the TP 1.6 time encoding).
@@ -446,13 +439,11 @@ final class Elm {
                                             protocolLabel: label)
             guard let ack = connectFrames.first(where: { $0.id == ecuDataId && $0.data.count >= 6 && $0.data[0] == 0xA1 }) else {
                 lastReason = "канал создан, но ECU не подтвердил соединение TPDU"
-                trace("\(label): \(lastReason)")
                 continue
             }
             let ecuBlockSize = max(1, Int(ack.data[1] & 0x0F))
             tp16Channel = TP16Channel(testerCanId: testerDataId, ecuCanId: ecuDataId,
                                       blockSize: min(1, ecuBlockSize))
-            trace(String(format: "\(label) соединение подтверждено: CAN %03X → %03X, блок %d", testerDataId, ecuDataId, ecuBlockSize))
             return (true, "соединение TP 1.6 установлено")
         }
 
@@ -482,7 +473,6 @@ final class Elm {
               reply.data[1] == 0xD0 else {
             let detail = setup.first(where: { $0.id == setupId })?.data.map { hx(Int($0)) }.joined(separator: " ")
             let reason = detail.map { "нет положительного Channel Setup ответа (\($0))" } ?? "блок не ответил на Channel Setup CAN 200"
-            trace("\(label): \(reason)")
             _ = try cmd("ATPC")
             restoreKwpMode()
             return (false, reason)
@@ -491,7 +481,6 @@ final class Elm {
         guard reply.data[0] == 0x00, reply.data[6] == 0x01,
               (reply.data[3] & 0xF0) == 0, (reply.data[5] & 0xF0) == 0 else {
             let reason = "неожиданные параметры Channel Setup: \(reply.data.map { hx(Int($0)) }.joined(separator: " "))"
-            trace("\(label): \(reason)")
             _ = try cmd("ATPC")
             restoreKwpMode()
             return (false, reason)
@@ -501,12 +490,10 @@ final class Elm {
         let testerCanId = Int(reply.data[4]) | ((Int(reply.data[5] & 0x0F)) << 8)
         guard (0x100...0x7FF).contains(ecuCanId), (0x100...0x7FF).contains(testerCanId) else {
             let reason = String(format: "ECU вернул некорректные CAN-ID: tester %03X, ECU %03X", testerCanId, ecuCanId)
-            trace("\(label): \(reason)")
             _ = try cmd("ATPC")
             restoreKwpMode()
             return (false, reason)
         }
-        trace(String(format: "\(label): динамический канал открыт, tester CAN %03X, ECU CAN %03X", testerCanId, ecuCanId))
 
         let parameterFrames = try sendCAN(id: testerCanId, receiveId: ecuCanId,
                                           data: [0xA0, 0x01, 0x8A, 0xFF, 0x4A, 0xFF],
@@ -515,7 +502,6 @@ final class Elm {
             $0.id == ecuCanId && $0.data.count >= 6 && $0.data[0] == 0xA1
         }), parameters.data[1] > 0 else {
             let reason = "канал открыт, но согласование TPDU (A0/A1) не завершилось"
-            trace("\(label): \(reason)")
             _ = try? sendCAN(id: testerCanId, receiveId: ecuCanId, data: [0xA8], timeout: 0.20, protocolLabel: label)
             _ = try cmd("ATPC")
             restoreKwpMode()
@@ -525,7 +511,6 @@ final class Elm {
         let blockSize = min(1, Int(parameters.data[1]))
         tp20Channel = TP20Channel(testerCanId: testerCanId, ecuCanId: ecuCanId,
                                   blockSize: max(1, blockSize), txSequence: 0, rxSequence: 0)
-        trace("\(label): параметры согласованы, подтверждение через 1 кадр")
         return (true, "соединение VW TP2.0 установлено")
     }
 
@@ -593,13 +578,6 @@ final class Elm {
         }
         if id == 0x200, !frames.isEmpty || response.uppercased().contains("NO DATA") {
             tpSetupAttempted = true
-        }
-        if frames.isEmpty {
-            trace("\(protocolLabel) CAN \(hx(id, 3)) → \(data.map { hx(Int($0)) }.joined(separator: " ")): \(response.isEmpty ? "нет ответа" : response)")
-        } else {
-            for frame in frames {
-                trace("\(protocolLabel) CAN \(hx(id, 3)) → \(data.map { hx(Int($0)) }.joined(separator: " ")); ← \(hx(frame.id, 3)) \(frame.data.map { hx(Int($0)) }.joined(separator: " "))")
-            }
         }
         return frames
     }
@@ -720,7 +698,6 @@ final class Elm {
 
             let sequence = Int(tpci & 0x0F)
             if sequence != expectedSequence {
-                trace("TP1.6: неверный номер кадра ECU, ждал \(expectedSequence), получил \(sequence)")
                 return Response(bytes: result, errors: ["TP1.6: нарушена последовательность CAN-кадров"])
             }
             expectedSequence = (expectedSequence + 1) & 0x0F
