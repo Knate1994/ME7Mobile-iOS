@@ -6,7 +6,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
@@ -17,7 +17,7 @@ jobs:
 
       - name: Generate Xcode project
         run: |
-          brew install xcodegen librsvg
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen librsvg
           mkdir -p Assets.xcassets/AppIcon.appiconset
           rsvg-convert -w 1024 -h 1024 Assets/ME7Mobile-icon.svg -o Assets.xcassets/AppIcon.appiconset/AppIcon.png
           xcodegen generate
