@@ -19,10 +19,31 @@ jobs:
 
       - name: Generate Xcode project
         run: |
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen librsvg
+          set -euo pipefail
+          # Fetch published universal XcodeGen and native icon renderer binaries.
+          # Check each archive before extracting any executable.
+          tool_dir=$(mktemp -d)
+          fetch_tool() {
+            local name="$1" digest="$2" url="$3"
+            curl --fail --silent --show-error --location --retry 3 --max-time 100 -o "$tool_dir/$name.zip" "$url"
+            echo "$digest  $tool_dir/$name.zip" | shasum -a 256 -c -
+            unzip -q "$tool_dir/$name.zip" -d "$tool_dir/$name"
+          }
+          fetch_tool generator ff0f326038509375ba0406181d6c3c395250c0a451e0a4cf4e7f918a6ee27529 \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.artifactbundle.zip
+          if [[ "$(uname -m)" == arm64 ]]; then
+            fetch_tool renderer 6720c6c1cea5ea65297571a49f765183c3074977a9e84554cdc036296c5c7b57 \
+              https://github.com/linebender/resvg/releases/download/v0.51.0/resvg-macos-aarch64.zip
+          else
+            fetch_tool renderer 7456793302f49bafba1f7438c4e6d23e86c9596d1d3fa017c9b0e6afc4c25b1b \
+              https://github.com/linebender/resvg/releases/download/v0.51.0/resvg-macos-x86_64.zip
+          fi
+          generator=$(find "$tool_dir/generator" -type f -name xcodegen -print -quit)
+          renderer=$(find "$tool_dir/renderer" -type f -name resvg -print -quit)
+          chmod +x "$generator" "$renderer"
           mkdir -p Assets.xcassets/AppIcon.appiconset
-          rsvg-convert -w 1024 -h 1024 Assets/ME7Mobile-icon.svg -o Assets.xcassets/AppIcon.appiconset/AppIcon.png
-          xcodegen generate
+          "$renderer" Assets/ME7Mobile-icon.svg Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          "$generator" generate
 
       - name: Build (unsigned, Sideloadly signs it with your Apple ID)
         run: |
