@@ -350,26 +350,39 @@ struct ModuleErrorsView: View {
 
 private struct DtcCard: View {
     let code: DtcEntry
+    @ObservedObject private var reference = DtcReference.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(code.code)
-                    .font(.system(size: 18, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.orange)
-                Spacer(minLength: 8)
-                Text(code.statusText)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-            Text(code.description)
-                .font(.system(size: 14))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Исходный код блока: 0x\(code.rawWord)")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
+            Text(code.code)
+                .font(.system(.title3, design: .monospaced, weight: .bold))
+                .foregroundStyle(.orange)
                 .textSelection(.enabled)
+            Text(reference.description(for: code.code))
+                .font(.body.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            if let symptom = code.symptom {
+                Text(symptom)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if reference.isSupplementary(code.code) {
+                Text("Справочник VAG · значение зависит от версии блока")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            DisclosureGroup("Технические данные") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(code.source)
+                    Text("Код блока: 0x\(code.rawWord)")
+                    if code.status >= 0 { Text("Статус: 0x\(hx(code.status))") }
+                }
+                .font(.system(.footnote, design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

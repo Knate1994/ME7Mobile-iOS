@@ -12,7 +12,8 @@ jobs:
 
       - name: Check address coverage and ECU replies
         run: |
-          xcrun swiftc Sources/{AddressSweep,Dtc,Elm,Me7Link}.swift Tests/AddressSweepChecks.swift -o "$RUNNER_TEMP/check-sweep"
+          xcrun swiftc Sources/{AddressSweep,Dtc,DtcReference,Elm,Me7Link}.swift Tests/AddressSweepChecks.swift -o "$RUNNER_TEMP/check-sweep"
+          cp Sources/DiagnosticCodes.json "$RUNNER_TEMP/DiagnosticCodes.json"
           "$RUNNER_TEMP/check-sweep"
 
       - name: Generate Xcode project
@@ -51,6 +52,8 @@ jobs:
               assert "iPhoneOS" in info["CFBundleSupportedPlatforms"]
               assert z.getinfo(root+info["CFBundleExecutable"]).file_size > 0
               assert z.getinfo(root+"Assets.car").file_size > 0
+              assert z.getinfo(root+"DiagnosticCodes.json").file_size > 10000
+              assert root+"CayenneDTC-RU.json" not in z.namelist()
               assert not any(n.lower().endswith((".ecu", ".cfg", ".csv", ".log", ".tsv", ".db")) for n in z.namelist())
               print("Verified", info["CFBundleIdentifier"], info["CFBundleShortVersionString"], info["CFBundleVersion"])
               print("SHA256", hashlib.sha256(ipa.read_bytes()).hexdigest())

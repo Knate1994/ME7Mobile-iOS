@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import UIKit
 
 struct ContentView: View {
@@ -76,6 +77,7 @@ struct MainScreen: View {
                     } header: {
                         Label("Блок двигателя", systemImage: "cpu")
                     }
+                    DtcReferenceSection()
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .navigationTitle("Настройки")
@@ -94,6 +96,32 @@ struct MainScreen: View {
                 .keyboardType(keyboard)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
+        }
+    }
+}
+
+private struct DtcReferenceSection: View {
+    @ObservedObject private var reference = DtcReference.shared
+    @State private var choosing = false
+    @State private var failed = false
+
+    var body: some View {
+        Section {
+            LabeledContent("Кодов с описанием", value: String(reference.count))
+            Button("Добавить справочник") { choosing = true }
+                .fileImporter(isPresented: $choosing, allowedContentTypes: [.json]) { result in
+                    do { try reference.install(result.get()) }
+                    catch { failed = true }
+                }
+                .alert("Не удалось открыть справочник", isPresented: $failed) {
+                    Button("Закрыть", role: .cancel) {}
+                } message: {
+                    Text("Выбери файл CayenneDTC-RU.json. Действующий справочник сохранён.")
+                }
+        } header: {
+            Label("Расшифровка ошибок", systemImage: "book.closed")
+        } footer: {
+            Text("Описания доступны без интернета. Дополнительный файл можно подключить из приложения «Файлы».")
         }
     }
 }

@@ -97,6 +97,61 @@ enum AddressSweepChecks {
         precondition(Dtc.canPayload("7E8 10 0A 43 04 05 61 04 41", from: 0x7E8) == nil)
         precondition(Dtc.obdEntries([0x43,0])?.isEmpty == true)
         precondition(Dtc.obdEntries([0x43,1]) == nil)
+        // A 0x58 KWP answer and a 0x43 OBD answer can carry the same
+        // bytes with different meanings. Validate both paths with real words.
+        let reference = DtcReference.shared
+        precondition(reference.count >= 691)
+        func kwp(_ module: DtcModule, _ word: Int, _ status: Int = 0x24) -> DtcEntry {
+            Dtc.entries(from: [0x58, 1, word >> 8, word & 255, status], module: module)!.first!
+        }
+        let examples: [(DtcModule, Int, Int, String, String)] = [
+            (.engine, 0x0561, 0x22, "P0561", "напряжение"),
+            (.engine2, 0x0307, 0x20, "P0307", "цилиндре 7"),
+            (.engine, 0x412C, 0x20, "P0300", "Пропуски"),
+            (.engine, 0x40E6, 0x20, "P0230", "насоса"),
+            (.engine, 0x41B9, 0x20, "P0441", "адсорбера"),
+            (.engine, 0x4919, 0x20, "P2281", "Утечка"),
+            (.transmission, 0x0522, 0xA4, "01314", "двигателем"),
+            (.transferCase, 0x0522, 0x64, "01314", "двигателем"),
+            (.absEsp, 0x0522, 0x2D, "01314", "двигателем"),
+            (.suspension, 0x06EC, 0x28, "01772", "G291"),
+            (.gateway, 0x01CB, 0x64, "00459", "J523"),
+            (.cluster, 0x01CB, 0x64, "00459", "дисплей"),
+            (.onboardSupply, 0x038B, 0x60, "00907", "нагрузки"),
+            (.parkAssist, 0x01B5, 0x26, "00437", "G335"),
+            (.parkAssist, 0x053D, 0x28, "01341", "J285"),
+            (.parkAssist, 0x060A, 0x28, "01546", "G204"),
+            (.airbag, 0x04C1, 0xE1, "01217", "N199"),
+            (.climate, 0x0561, 0x64, "01377", "охраны"),
+            (.transmission, 0x707B, 0x20, "U0123", "связи")
+        ]
+        for (module, word, status, code, part) in examples {
+            let item = kwp(module, word, status)
+            precondition(item.code == code && item.description.contains(part), "\(module) \(item)")
+            precondition(item.rawWord == hx(word,4) && item.status == status)
+        }
+        for module in catalog {
+            let engine = module == .engine || module == .engine2
+            let e = kwp(module, 0x0522)
+            precondition(e.code == (engine ? "P0522" : "01314"))
+            precondition(!e.description.contains("Точного описания нет"))
+        }
+        let pair = Dtc.entries(from: [0x58,2,5,0x22,0xA4,5,0x22,0xAD], module: .transmission)!
+        precondition(pair[0].code == pair[1].code && pair[0].id != pair[1].id)
+        precondition(pair[0].symptom == "Нет сигнала или связи")
+        precondition(pair[1].symptom?.contains("Прочитай") == true)
+        precondition(kwp(.suspension, 0x06EC, 0x28).symptom == "Недостоверный сигнал")
+        precondition(kwp(.engine, 0x0561, 0x22).symptom == nil)
+        let mixed = Dtc.obdEntries([0x43,5,0x41,0x2C,0x90,0,0xC1,0x21,0x01,0x33,0x50,0x1A])!
+        precondition(mixed.map(\.code) == ["C012C","B1000","U0121","P0133","C101A"])
+        precondition(mixed.allSatisfy { $0.symptom == nil })
+        precondition(mixed[3].description.contains("медленная"))
+        precondition(Dtc.entries(from: [0x58,1,0,0,0], module: .engine) == nil)
+        precondition(Dtc.entries(from: [0x58,1,-1,0,0], module: .engine) == nil)
+        precondition(Dtc.obdEntries([0x43,1,0,256]) == nil)
+        precondition(kwp(.gateway, 0x6789).code == "26505")
+        precondition(kwp(.gateway, 0x6789).description.contains("Точного описания нет"))
+        print("DTC checks passed for \(catalog.count) profiles, \(reference.count) offline definitions.")
         let identity = [0x5A,0x9B] + "8TE2ASN300000045".utf8.map { Int($0) }
         precondition(DtcModule.engine.permitsClear(identity))
         precondition(!DtcModule.engine.permitsClear(Array(identity.dropLast())))

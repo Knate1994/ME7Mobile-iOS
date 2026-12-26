@@ -1021,15 +1021,24 @@ final class Me7Link: ObservableObject {
         }
         let response = try faultResponse(e, module)
         if response.negative {
-            let service = response.bytes.count > 1 ? hx(response.bytes[1]) : "??"
-            let code = response.bytes.count > 2 ? hx(response.bytes[2]) : "??"
-            moduleDtcFail(module, "блок отказал: 7F \(service) \(code)")
+            let reason: String
+            switch response.bytes.dropFirst(2).first {
+            case 0x11, 0x12: reason = "Блок не поддерживает этот запрос"
+            case 0x21: reason = "Блок занят. Повтори чтение позже"
+            case 0x22: reason = "Условия для чтения не выполнены"
+            case 0x31: reason = "Блок не принимает параметры запроса"
+            case 0x33: reason = "Блок ограничил доступ к памяти ошибок"
+            case 0x78: reason = "Блок не завершил чтение за отведённое время"
+            default: reason = "Блок отклонил запрос чтения ошибок"
+            }
+            let reply = response.bytes.prefix(3).map { hx($0) }.joined(separator: " ")
+            moduleDtcFail(module, "\(reason) (\(reply))")
             return nil
         }
         guard response.errors.isEmpty, let codes = Dtc.entries(from: response.bytes, module: module) else {
             moduleDtcFail(module, response.bytes.isEmpty
                 ? "нет ответа от блока"
-                : "неизвестный формат ответа: \(response)")
+                : "блок прислал неполный или нестандартный ответ. Повтори чтение")
             return nil
         }
         let message = codes.isEmpty ? "Ошибок нет" : "Найдено ошибок: \(codes.count)"

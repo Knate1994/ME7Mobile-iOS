@@ -178,12 +178,47 @@ enum DtcModule: String, CaseIterable, Identifiable, Hashable {
 }
 
 struct DtcEntry: Identifiable, Hashable {
+    enum Format: Hashable { case obd, engine, vag, legacy }
+
     let code: String
-    let description: String
+    let format: Format
     let rawWord: String
     let status: Int
-    var id: String { "\(rawWord)-\(String(format: "%02X", status))" }
-    var statusText: String { status < 0 ? "OBD-II · 03" : String(format: "Статус 0x%02X", status) }
+    var id: String { "\(rawWord)-\(status)" }
+    var description: String { DtcReference.shared.description(for: code) }
+
+    var source: String {
+        switch format {
+        case .obd: return "OBD-II · 03"
+        case .engine: return "KWP · двигатель"
+        case .vag: return "KWP · VAG"
+        case .legacy: return "KWP · VAG \(Int(rawWord, radix: 16) ?? 0)"
+        }
+    }
+
+    // Only the VAG KWP2000 profile defines this symptom field. Do not use
+    // it for an SAE code or read the status byte as a third DTC byte.
+    var symptom: String? {
+        guard format == .vag, status >= 0 else { return nil }
+        switch status & 0x1F {
+        case 1: return "Значение выше допустимого"
+        case 2: return "Значение ниже допустимого"
+        case 3: return "Механическая неисправность"
+        case 4: return "Нет сигнала или связи"
+        case 5: return "Базовая установка или адаптация не выполнена либо неверна"
+        case 6: return "Короткое замыкание на плюс"
+        case 7: return "Короткое замыкание на массу"
+        case 8: return "Недостоверный сигнал"
+        case 9: return "Обрыв цепи или замыкание на массу"
+        case 10: return "Обрыв цепи или замыкание на плюс"
+        case 11: return "Обрыв цепи"
+        case 12: return "Неисправность электрической цепи"
+        case 13: return "Прочитай ошибки указанного блока"
+        case 14: return "Зафиксирована неисправность"
+        case 15: return "Проверка сейчас недоступна"
+        default: return nil
+        }
+    }
 }
 
 struct ModuleDiagnostic {
@@ -230,8 +265,7 @@ struct BlockScanResult: Identifiable, Equatable {
     var transportOpened: Bool { attempts.contains { $0.state == .channelOnly } }
 }
 
-/// KWP DTC words are ECU/manufacturer specific. Only verified mappings are decoded;
-/// all other values stay visible in their original hexadecimal form.
+/// The same two bytes can represent different faults on different protocols.
 enum Dtc {
     // ATH1, ATD0 and CAF1. Discard frames from other responders and reject
     // incomplete, duplicated or out-of-sequence ISO-TP data on the selected ID.
@@ -263,37 +297,56 @@ enum Dtc {
         return size > 0 && data.count == size ? data : nil
     }
 
+    private static func saeCode(_ word: Int) -> String {
+        ["P", "C", "B", "U"][word >> 14] + hx(word & 0x3FFF, 4)
+    }
+
+    // VAG's older KWP P/U words encode the last three decimal digits as
+    // a binary integer. Example: 0x412C = VAG 16684 = P0300. Never run
+    // this conversion on OBD service 03, where 41 2C means C012C.
+    private static func legacyCode(_ word: Int) -> String? {
+        let group = word >> 12
+        guard group == 4 || group == 7, word & 0x3FF < 1000 else { return nil }
+        let digits = ((word >> 10) & 3) * 1000 + (word & 0x3FF)
+        let candidate = (group == 4 ? "P" : "U") + String(format: "%04d", digits)
+        return DtcReference.isLegacyCode(candidate) ? candidate : nil
+    }
+
+    private static func kwpEntry(_ word: Int, status: Int, module: DtcModule) -> DtcEntry {
+        let raw = hx(word, 4)
+        if let code = legacyCode(word) {
+            return DtcEntry(code: code, format: .legacy, rawWord: raw, status: status)
+        }
+        if module == .engine || module == .engine2 {
+            return DtcEntry(code: saeCode(word), format: .engine, rawWord: raw, status: status)
+        }
+        return DtcEntry(code: String(format: "%05d", word), format: .vag, rawWord: raw, status: status)
+    }
+
     static func obdEntries(_ data: [Int]) -> [DtcEntry]? {
-        guard data.count >= 2, data[0] == 0x43, data.count == 2 + data[1]*2 else { return nil }
+        guard data.count >= 2, data[0] == 0x43, data.allSatisfy({ (0...255).contains($0) }),
+              data.count == 2 + data[1] * 2 else { return nil }
         var result: [DtcEntry] = []
-        let systems = ["P","C","B","U"]
         for n in 0..<data[1] {
-            let word = data[2+2*n]*256 + data[3+2*n]
-            guard (1...65535).contains(word) else { return nil }
-            let code = systems[word >> 14] + hx(word & 0x3FFF,4)
-            let label = engineCodes.values.first { $0.code == code }?.description ?? "Сохранённый код OBD-II"
-            result.append(DtcEntry(code: code, description: label, rawWord: hx(word,4), status: -1))
+            let word = data[2 + 2*n] * 256 + data[3 + 2*n]
+            guard word != 0 else { return nil }
+            result.append(DtcEntry(code: saeCode(word), format: .obd, rawWord: hx(word, 4), status: -1))
         }
         return result
     }
 
-    static func describe(_ hi: Int, _ lo: Int, _ status: Int) -> String {
-        let word = hx(hi) + hx(lo)
-        let decoded = decode(word, module: .engine)
-        return "\(decoded.code) — \(decoded.description) · статус 0x\(hx(status))"
-    }
-
     static func entries(from bytes: [Int], module: DtcModule) -> [DtcEntry]? {
-        guard bytes.count >= 2, bytes[0] == 0x58 else { return nil }
-        let count = bytes[1]
-        guard bytes.count == 2 + count * 3, !(module == .climate && bytes.dropFirst(2).starts(with: [0x37,0x4C,0x35])) else { return nil }
-        return (0..<count).map { index in
+        guard bytes.count >= 2, bytes[0] == 0x58, bytes.allSatisfy({ (0...255).contains($0) }),
+              bytes.count == 2 + bytes[1] * 3,
+              !(module == .climate && bytes.dropFirst(2).starts(with: [0x37,0x4C,0x35])) else { return nil }
+        var result: [DtcEntry] = []
+        for index in 0..<bytes[1] {
             let i = 2 + index * 3
-            let word = hx(bytes[i]) + hx(bytes[i + 1])
-            let status = bytes[i + 2]
-            let decoded = decode(word, module: module)
-            return DtcEntry(code: decoded.code, description: decoded.description, rawWord: word, status: status)
+            let word = bytes[i] * 256 + bytes[i + 1]
+            guard word != 0 else { return nil }
+            result.append(kwpEntry(word, status: bytes[i + 2], module: module))
         }
+        return result
     }
 
     static func identificationText(_ bytes: [Int]) -> String {
@@ -347,32 +400,4 @@ enum Dtc {
         if text.contains("lenks"), text.contains("ulenmodul") { return .steeringColumn }
         return nil
     }
-
-    private static func decode(_ word: String, module: DtcModule) -> (code: String, description: String) {
-        if module == .engine, let known = engineCodes[word] {
-            return (known.code, known.description)
-        }
-        if module != .engine, module != .engine2, let value = Int(word, radix: 16) {
-            let code = String(format: "%05d", value)
-            let labels = ["00907":"Ограничение нагрузки бортовой сети", "00459":"Блок отображения и управления J523",
-                          "01217":"Цепь боковой подушки водителя N199", "01314":"Блок управления двигателем",
-                          "01772":"Сигнал датчика давления G291", "01546":"Задний внутренний левый датчик парковки G204",
-                          "00437":"Задний внутренний правый датчик парковки G335", "01341":"Панель приборов J285"]
-            return (code, labels[code] ?? "Код блока в десятичном формате VAG")
-        }
-        let prefix = "VAG"
-        return ("\(prefix) \(word)", "Для этого кода пока нет проверенной расшифровки")
-    }
-
-    private struct Code {
-        let code: String
-        let description: String
-    }
-
-    private static let engineCodes: [String: Code] = [
-        "0561": Code(code: "P0561", description: "Нестабильное напряжение питания"),
-        "40E6": Code(code: "P0230", description: "Реле топливного насоса J17: неисправность электрической цепи"),
-        "41B9": Code(code: "P0441", description: "Система вентиляции топливного бака: неверная пропускная способность"),
-        "4919": Code(code: "P2281", description: "Утечка воздуха между ДМРВ и дроссельной заслонкой"),
-    ]
 }
