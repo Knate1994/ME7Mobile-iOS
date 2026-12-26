@@ -322,7 +322,7 @@ enum Dtc {
         if rawText.range(of: #"7L0[ -]*907[ -]*379[ -]*C(?![A-Z])"#,
                          options: [.regularExpression, .caseInsensitive]) != nil { return .absEsp }
         for module in [DtcModule.climate, .onboardSupply, .wipers, .seatAdjustment] {
-            if module == .seatAdjustment && kLineAddress != module.address { continue }
+            if module == .seatAdjustment && kLineAddress != module.physical { continue }
             if module.matchesIdentification(payload) { return module }
         }
         let markers: [(String, DtcModule)] = [

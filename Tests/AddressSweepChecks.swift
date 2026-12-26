@@ -53,10 +53,12 @@ enum AddressSweepChecks {
             precondition(module.matchesIdentification(payload))
             var found = SweepReply(kLineAddress: address)
             found.inspect([Response(bytes: [0x5A, 0x9B] + payload, errors: [])], option: 0x9B)
-            precondition(found.module == module)
+            precondition(found.module == module, "Unexpected module for \(number) at \(hx(address))")
         }
         // The seat component's part number alone cannot distinguish the two sides.
         let seat = "7L0959760   Sitzverstellung".utf8.map { Int($0) }
+        precondition(Dtc.identifyModule(seat, kLineAddress: 0xA1) == .seatAdjustment)
+        precondition(Dtc.identifyModule(seat, kLineAddress: 0x36) == nil)
         precondition(Dtc.identifyModule(seat, kLineAddress: 0xA2) == nil)
         precondition(Dtc.identifyModule(seat) == nil)
         precondition(DtcModule.seatAdjustment.isBase && DtcModule.seatPassenger.isBase)
