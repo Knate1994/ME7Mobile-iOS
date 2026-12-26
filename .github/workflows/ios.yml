@@ -13,7 +13,7 @@ jobs:
       - name: Check address coverage and ECU replies
         run: |
           xcrun swiftc Sources/{AddressSweep,Dtc,DtcReference,Elm,Me7Link}.swift Tests/AddressSweepChecks.swift -o "$RUNNER_TEMP/check-sweep"
-          cp Sources/DiagnosticCodes.json "$RUNNER_TEMP/DiagnosticCodes.json"
+          cp Sources/DiagnosticCodes.json Sources/CayenneDTC-RU.json "$RUNNER_TEMP/"
           "$RUNNER_TEMP/check-sweep"
 
       - name: Generate Xcode project
@@ -38,7 +38,7 @@ jobs:
       - name: Verify iPhone package
         run: |
           python3 - <<'PY'
-          import hashlib, plistlib, zipfile
+          import hashlib, json, plistlib, zipfile
           from pathlib import Path
           ipa = Path("CayenneOBD.ipa")
           with zipfile.ZipFile(ipa) as z:
@@ -52,8 +52,17 @@ jobs:
               assert "iPhoneOS" in info["CFBundleSupportedPlatforms"]
               assert z.getinfo(root+info["CFBundleExecutable"]).file_size > 0
               assert z.getinfo(root+"Assets.car").file_size > 0
-              assert z.getinfo(root+"DiagnosticCodes.json").file_size > 10000
-              assert root+"CayenneDTC-RU.json" not in z.namelist()
+              codes = set()
+              for filename in ("DiagnosticCodes.json", "CayenneDTC-RU.json"):
+                  assert z.namelist().count(root + filename) == 1, filename
+                  data = z.read(root + filename)
+                  assert data == (Path("Sources") / filename).read_bytes(), filename
+                  table = json.loads(data)
+                  assert table["version"] == 1
+                  codes.update(table["labels"])
+              subcodes = sum(len(code) == 7 for code in codes)
+              assert len(codes) >= 29435 and subcodes >= 10858
+              print("Bundled DTCs", len(codes), "including", subcodes, "subcodes")
               assert not any(n.lower().endswith((".ecu", ".cfg", ".csv", ".log", ".tsv", ".db")) for n in z.namelist())
               print("Verified", info["CFBundleIdentifier"], info["CFBundleShortVersionString"], info["CFBundleVersion"])
               print("SHA256", hashlib.sha256(ipa.read_bytes()).hexdigest())
@@ -63,3 +72,4 @@ jobs:
         with:
           name: CayenneOBD-ipa
           path: CayenneOBD.ipa
+          if-no-files-found: error

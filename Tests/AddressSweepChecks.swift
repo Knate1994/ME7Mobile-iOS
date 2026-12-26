@@ -101,7 +101,9 @@ enum AddressSweepChecks {
         // A 0x58 KWP answer and a 0x43 OBD answer can carry the same
         // bytes with different meanings. Validate both paths with real words.
         let reference = DtcReference.shared
-        precondition(reference.count >= 691)
+        precondition(reference.count >= 29435, "Incomplete bundled DTC reference")
+        precondition(reference.description(for: "B100011").contains("массу"))
+        precondition(reference.subcodes(of: "B1000").contains("B100011"))
         func kwp(_ module: DtcModule, _ word: Int, _ status: Int = 0x24) -> DtcEntry {
             Dtc.entries(from: [0x58, 1, word >> 8, word & 255, status], module: module)!.first!
         }
