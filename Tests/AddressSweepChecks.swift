@@ -3,6 +3,7 @@ import Foundation
 @main
 enum AddressSweepChecks {
     static func main() {
+        checkSequentialClear()
         let plan = SweepRoute.plan
         let routes = Set(plan)
         let bytes = Set(0...255)
@@ -188,5 +189,112 @@ enum AddressSweepChecks {
         precondition(!DtcModule.transmission.permitsClear(identity))
         precondition(!DtcModule.engine.permitsClear([0x5A,0x91] + Array(identity.dropFirst(2))))
         print("Verified \(plan.count) unique routes, 256 diagnostic address values, KWP reply validation and ECU identification.")
+    }
+
+    private static func checkSequentialClear() {
+        let lamps = DtcModule.allCases.filter(\.lighting)
+        precondition(lamps == [.leftHeadlight, .rightHeadlight])
+        precondition(lamps.compactMap(\.physical) == [0x71, 0x72])
+        precondition(lamps.map(\.title) == ["Фара HBA · 71", "Фара HBA · 72"])
+        precondition(lamps.compactMap(\.tp20) == [0x38, 0x39])
+        var states: [DtcModule: ModuleDiagnostic] = [:]
+        states[.leftHeadlight] = ModuleDiagnostic()
+        states[.rightHeadlight] = ModuleDiagnostic()
+        states[.leftHeadlight]?.softwareNumber = "71"
+        precondition(states[.rightHeadlight]?.softwareNumber != "71")
+
+        func passport(_ part: String) -> [Int] {
+            [0x5A,0x9B] + (part.padding(toLength: 12, withPad: " ", startingAt: 0) + "0101").utf8.map(Int.init)
+        }
+        let gateway = passport("6N0909901")
+        precondition(DtcModule.gateway.batchAccess(gateway, dedicatedRoute: true) == .writable)
+        precondition(DtcModule.gateway.batchAccess(gateway, dedicatedRoute: false) != .writable)
+        precondition(DtcModule.radio.batchAccess(gateway, dedicatedRoute: true) != .writable)
+        precondition(DtcModule.engine.batchAccess(passport("09D927750AK"), dedicatedRoute: true) != .writable)
+        precondition(DtcModule.cluster.batchAccess([0x41,0,1,2,3,4], dedicatedRoute: true) != .writable)
+        precondition(DtcModule.climate.batchAccess(passport("7L5907040AF"), dedicatedRoute: true) == .writable)
+        precondition(DtcModule.airbag.batchAccess(passport("3D0909601D"), dedicatedRoute: true) != .writable)
+        precondition(DtcModule.seatPassenger.batchAccess(passport("7L0959760"), dedicatedRoute: true) == .writable)
+        precondition(DtcModule.seatAdjustment.batchAccess(passport("7L0959760"), dedicatedRoute: true) == .writable)
+        for module in DtcModule.allCases {
+            precondition(module.batchAccess([], dedicatedRoute: true) != .writable)
+            precondition(module.batchAccess(passport("UNKNOWN"), dedicatedRoute: true) != .writable)
+            precondition(module.batchAccess(passport("3D0909601D"), dedicatedRoute: true) != .writable)
+        }
+
+        let faults = Dtc.entries(from: [0x58,1,0x05,0x61,0x22], module: .engine)!
+        var report = ClearBatch()
+        var writes: [DtcModule] = []
+        var verified: [DtcModule] = []
+        var current: DtcModule?
+        try! ClearBatch.run(
+            progress: { _, _ in },
+            connect: { m in
+                precondition(current == nil && m == DtcModule.allCases[report.rows.count])
+                current = m
+                switch m {
+                case .transmission: return .unavailable
+                case .suspension: throw ElmError.connect("test")
+                case .cluster: return .readOnly("test")
+                default: return .writable
+                }
+            },
+            read: { m, _ in
+                precondition(current == m && !m.lighting)
+                if m == .transferCase { return [] }
+                if m == .absEsp { return nil }
+                return faults
+            },
+            erase: { m in
+                precondition(current == m && !writes.contains(m))
+                writes.append(m)
+                if m == .climate { return (false, true, "pending") }
+                if m == .parkAssist { return (false, false, "refused") }
+                return (true, false, "ok")
+            },
+            verify: { m, before, _ in
+                precondition(current == m && writes.last == m && before == faults)
+                verified.append(m)
+                if m == .gateway { return faults }
+                if m == .wipers { return nil }
+                return []
+            },
+            record: { m, result in
+                precondition(current == m)
+                report.rows.append((m, result))
+                current = nil
+            }
+        )
+        precondition(report.rows.map { $0.0 } == DtcModule.allCases)
+        let skipped: Set<DtcModule> = [.transmission, .transferCase, .absEsp, .suspension, .cluster,
+                                       .airbag, .leftHeadlight, .rightHeadlight]
+        precondition(writes == DtcModule.allCases.filter { !skipped.contains($0) })
+        precondition(verified == writes.filter { $0 != .parkAssist })
+        let outcomes = Dictionary(uniqueKeysWithValues: report.rows)
+        precondition(outcomes[.engine] == .cleared(1))
+        precondition(outcomes[.transferCase] == .clean)
+        precondition(outcomes[.gateway] == .remaining(["P0561"]))
+        precondition(outcomes[.climate] == .emptyWithoutAck)
+        precondition(outcomes[.parkAssist] == .failed("refused"))
+        precondition(outcomes[.wipers]?.wasCleared == false)
+        precondition(outcomes[.mediaPlayer] == .cleared(1) && !report.successful)
+        precondition(outcomes[.leftHeadlight] == .identificationOnly &&
+                     outcomes[.rightHeadlight] == .identificationOnly)
+
+        var connected: [DtcModule] = []
+        do {
+            try ClearBatch.run(
+                progress: { _, _ in },
+                connect: { connected.append($0); return .writable },
+                read: { _, _ in faults },
+                erase: { _ in throw ElmError.closed },
+                verify: { _, _, _ in fatalError("unexpected verification") },
+                record: { _, result in precondition(!result.wasCleared) }
+            )
+            fatalError("lost adapter must terminate batch")
+        } catch ElmError.closed {
+            precondition(connected == [.engine])
+        } catch { fatalError("unexpected error \(error)") }
+        print("Verified separate 71/72 lamps, all 41 controllers in order, single erase, re-read and adapter loss.")
     }
 }

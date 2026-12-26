@@ -82,8 +82,8 @@ enum DtcModule: String, CaseIterable, Identifiable, Hashable {
         case .seatAdjustment: return Info("Сиденье водителя", "person.fill", 0x36, 0xA1, 0xB6, 0x26, nil, true)
         case .wipers: return Info("Передние дворники", "drop.fill", 0x68, 0xA6, 0x68, 0x32, nil, true)
         case .airbag: return Info("Подушки SRS", "shield.fill", 0x15, 0x58, 0x15, 0x05, 0x05, true)
-        case .leftHeadlight: return Info("Фары HBA · общий адрес", "lightbulb.fill", 0x29, 0x71, 0x29, 0x38, nil, true)
-        case .rightHeadlight: return Info("Фары HBA · второй адрес", "lightbulb.fill", 0x39, 0x72, 0xB9, 0x39, nil, false)
+        case .leftHeadlight: return Info("Фара HBA · 71", "lightbulb.fill", 0x29, 0x71, 0x29, 0x38, nil, true)
+        case .rightHeadlight: return Info("Фара HBA · 72", "lightbulb.fill", 0x39, 0x72, 0xB9, 0x39, nil, false)
         case .comfort: return Info("Центральный блок комфорта", "house.fill", 0x46, 0xA2, 0x46, nil, nil, false)
         case .seatPassenger: return Info("Сиденье пассажира", "person.fill", 0x06, 0xA5, 0x86, 0x35, nil, true)
         case .tirePressure: return Info("Давление в шинах", "exclamationmark.circle", 0x65, 0x3A, 0xE5, 0x29, nil, false)
@@ -168,6 +168,41 @@ enum DtcModule: String, CaseIterable, Identifiable, Hashable {
         guard raw.allSatisfy({ (0x20...0x7E).contains($0) }) else { return false }
         return String(decoding: raw.map { UInt8($0) }, as: UTF8.self).trimmingCharacters(in: .whitespaces) == part
     }
+
+    // The full pass uses a catalogued physical target, never a functional address.
+    // In addition to the eight captured clears, accept a complete KWP part/software
+    // identification. Reject conflicting identities even on a plausible route.
+    func batchAccess(_ id: [Int], dedicatedRoute: Bool) -> ClearBatch.Access {
+        if self == .airbag { return .readOnly("SRS · только чтение") }
+        if lighting { return .readOnly("Только идентификация HBA") }
+        let unverified = ClearBatch.Access.readOnly("Не подтверждён номер блока")
+        guard dedicatedRoute, id.count >= 18, id.starts(with: [0x5A,0x9B]),
+              id[2..<14].allSatisfy({ (0x20...0x7E).contains($0) }),
+              id[14..<18].allSatisfy({ (0x20...0x7E).contains($0 & 0x7F) }) else { return unverified }
+        let payload = Array(id.dropFirst(2))
+        if let actual = Dtc.identifyModule(payload, kLineAddress: physical), actual != self {
+            return unverified
+        }
+        let part = String(decoding: id[2..<14].map { UInt8($0) }, as: UTF8.self)
+            .trimmingCharacters(in: .whitespaces)
+        if part.hasPrefix("3D0909601") { return unverified } // SRS
+        if let owner = Self.allCases.first(where: { $0.clearPart == part }) {
+            return owner == self ? .writable : unverified
+        }
+        let matches = Self.allCases.filter { $0.matchesIdentification(payload) }
+        if !matches.isEmpty { return matches.contains(self) ? .writable : unverified }
+        if part == "6N0909901" { return self == .gateway ? .writable : unverified }
+        if part == "7L5953549C" { return self == .steeringColumn ? .writable : unverified }
+
+        // Other equipment variants must return a full, structured 1A9B passport.
+        // The same bytes must be read back before the DTC request on this route.
+        guard id.count >= 28,
+              part.range(of: #"^[A-Z0-9]{3}[0-9]{6}[A-Z0-9]{0,3}$"#, options: .regularExpression) != nil,
+              !part.hasPrefix("000"), !part.hasPrefix("FFF"),
+              id[14..<18].allSatisfy({ (0x30...0x39).contains($0 & 0x7F) }) else { return unverified }
+        return .writable
+    }
+
     var dtcCommand: String { self == .engine ? "1800FF00" : "1802FF00" }
     func matchesIdentification(_ payload: [Int]) -> Bool {
         guard let number = identificationNumber else { return false }
@@ -229,40 +264,6 @@ struct ModuleDiagnostic {
     var dtcText = "Ошибки не прочитаны"
     var codes: [DtcEntry] = []
     var canClear = false
-}
-
-struct BlockScanTarget: Identifiable, Hashable {
-    let module: DtcModule
-    var title: String { module.title }
-    var address: Int { module.address }
-    var addressText: String { module.target }
-    var id: Int { address }
-    static let cayenne = DtcModule.allCases.map { BlockScanTarget(module: $0) }
-}
-
-enum BlockScanAttemptState: Equatable {
-    case responded
-    case unverifiedResponse
-    case negativeResponse
-    case channelOnly
-    case noResponse
-}
-
-struct BlockScanAttempt: Identifiable, Equatable {
-    let mode: String
-    let state: BlockScanAttemptState
-    let detail: String
-    var id: String { mode }
-}
-
-struct BlockScanResult: Identifiable, Equatable {
-    let target: BlockScanTarget
-    var attempts: [BlockScanAttempt] = []
-    var id: Int { target.address }
-    var responded: Bool { attempts.contains { $0.state == .responded } }
-    var hasUnverifiedResponse: Bool { attempts.contains { $0.state == .unverifiedResponse } }
-    var receivedNegativeResponse: Bool { attempts.contains { $0.state == .negativeResponse } }
-    var transportOpened: Bool { attempts.contains { $0.state == .channelOnly } }
 }
 
 /// The same two bytes can represent different faults on different protocols.

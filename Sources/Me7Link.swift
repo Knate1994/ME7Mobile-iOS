@@ -12,36 +12,117 @@ struct Settings {
 
 enum LinkState: Equatable { case idle, busy, ok, fail }
 
-struct AddressFinding: Identifiable {
-    struct ID: Hashable {
-        let address: Int
-        let can: Bool
+/// One entry per attempted controller. A missing reply never counts as a cleared memory.
+struct ClearBatch {
+    enum Access: Equatable {
+        case unavailable
+        case readOnly(String)
+        case writable
     }
-    let id: ID
-    let route: SweepRoute
-    let detail: String
-    let hasIdentity: Bool
-    let module: DtcModule?
+
+    enum Result: Equatable {
+        case noConnection
+        case identificationOnly
+        case readOnly(String, Int)
+        case clean
+        case cleared(Int)
+        case emptyWithoutAck
+        case remaining([String])
+        case failed(String)
+
+        var wasCleared: Bool {
+            if case .cleared = self { return true }
+            return false
+        }
+
+        var text: String {
+            switch self {
+            case .noConnection: return "Нет связи или не получен паспорт"
+            case .identificationOnly: return "Только идентификация HBA"
+            case .readOnly(let reason, let count): return "\(reason) · найдено ошибок \(count)"
+            case .clean: return "Ошибок не было"
+            case .cleared(let count): return "Удалено \(count) · проверено"
+            case .emptyWithoutAck: return "Теперь ошибок нет. Блок не подтвердил удаление"
+            case .remaining(let codes): return "Остались или вернулись " + codes.joined(separator: ", ")
+            case .failed(let reason): return reason
+            }
+        }
+    }
+
+    static let modules = DtcModule.allCases
+    var rows: [(DtcModule, Result)] = []
+
+    var successful: Bool {
+        rows.contains { $0.1 == .clean || $0.1.wasCleared } &&
+        rows.allSatisfy {
+            switch $0.1 {
+            case .noConnection, .clean, .cleared, .identificationOnly: return true
+            default: return false
+            }
+        }
+    }
+
+    var summary: String {
+        let cleared = rows.filter { $0.1.wasCleared }.count
+        let clean = rows.filter { $0.1 == .clean }.count
+        let unavailable = rows.filter { $0.1 == .noConnection }.count
+        var lines = ["Обработано \(rows.count) из \(Self.modules.count) · очищено \(cleared) · без ошибок \(clean) · нет связи \(unavailable)"]
+        for (module, result) in rows where result != .noConnection && result != .clean {
+            lines.append("\(module.title) — \(result.text)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Synchronous callbacks keep the entire read/clear/verify sequence on the ELM queue.
+    static func run(
+        progress: (DtcModule, String) -> Void,
+        connect: (DtcModule) throws -> Access,
+        read: (DtcModule, Access) throws -> [DtcEntry]?,
+        erase: (DtcModule) throws -> ClearReply,
+        verify: (DtcModule, [DtcEntry], ClearReply) throws -> [DtcEntry]?,
+        record: (DtcModule, Result) -> Void
+    ) throws {
+        func process(_ module: DtcModule) throws -> Result {
+            progress(module, "Подключение")
+            let access = try connect(module)
+            guard access != .unavailable else { return .noConnection }
+            guard !module.lighting else { return .identificationOnly }
+            progress(module, "Чтение ошибок")
+            guard let before = try read(module, access) else {
+                return .failed("Не удалось проверить паспорт или прочитать ошибки")
+            }
+            if before.isEmpty { return .clean }
+            if case .readOnly(let reason) = access { return .readOnly(reason, before.count) }
+            guard module != .airbag, access == .writable else {
+                return .readOnly("Только чтение", before.count)
+            }
+            progress(module, "Удаление")
+            let reply = try erase(module)
+            guard reply.acknowledged || reply.pending else { return .failed(reply.detail) }
+            progress(module, "Проверка результата")
+            guard let after = try verify(module, before, reply) else {
+                return .failed("Команда отправлена. Результат не проверен")
+            }
+            if !after.isEmpty { return .remaining(after.map(\.code)) }
+            return reply.acknowledged ? .cleared(before.count) : .emptyWithoutAck
+        }
+
+        for module in modules {
+            let result: Result
+            do {
+                result = try process(module)
+            } catch ElmError.closed {
+                record(module, .failed("Потеряна связь с ELM327. Результат неизвестен"))
+                throw ElmError.closed
+            } catch {
+                result = .failed("Ошибка обмена · \(error)")
+            }
+            record(module, result)
+        }
+    }
 }
 
-struct AddressSweepReport {
-    enum Phase { case idle, running, paused, completed, failed }
-    var phase = Phase.idle
-    var status = "Поиск ещё не запускался"
-    var position = 0
-    var skipped = 0
-    var kLineAddresses: Set<Int> = []
-    var tp20Addresses: Set<Int> = []
-    var tp16Addresses: Set<Int> = []
-    var attemptedAddresses: Int { kLineAddresses.union(tp20Addresses).union(tp16Addresses).count }
-    var findings: [AddressFinding] = []
-}
-
-private struct SweepCheckpoint {
-    var report = AddressSweepReport()
-    var unsupportedRates: Set<SweepRate> = []
-    var unsupportedCAN: Set<SweepRoute.Mode> = []
-}
+typealias ClearReply = (acknowledged: Bool, pending: Bool, detail: String)
 
 /// ATAL: K-line messages longer than 7 data bytes (0x21 block, DTC list).
 /// ATST FF: wait up to ~1 s for a reply (default 0x64 ≈ 400 ms cuts off slow KWP ECUs:
@@ -60,23 +141,10 @@ final class Me7Link: ObservableObject {
     )
     @Published var clearAllState = LinkState.idle
     @Published var clearAllText = ""
-    @Published var blockScanState = LinkState.idle
-    @Published var blockScanStatus = "Полный опрос ещё не запускался"
-    @Published var blockScanProgress = 0
-    @Published var blockScanTotal = 0
-    @Published var blockScanResults: [BlockScanResult] = []
-    @Published private(set) var addressSweep = AddressSweepReport()
-    // Only the ELM worker accesses the checkpoint, scoped to its current TCP connection.
-    private var pausedSweep: SweepCheckpoint?
-    /// Blocks that provably answered during this ELM connection (scan or direct connect).
-    /// Shown on the errors screen alongside the permanent module tiles.
     @Published var discovered: Set<DtcModule> = []
 
     @Published private var busy = false
-    var operationBusy: Bool { busy || blockScanState == .busy || clearAllState == .busy }
-    var clearableModules: [DtcModule] {
-        DtcModule.allCases.filter { $0.clearPart != nil }
-    }
+    var operationBusy: Bool { busy || clearAllState == .busy }
     private var activeID: [Int] = []
     private let worker = DispatchQueue(label: "cayenne.link")
     private var elm: Elm?
@@ -85,10 +153,7 @@ final class Me7Link: ObservableObject {
     /// Link variant that worked for each module during this ELM connection; tried first next time.
     private var workingLinks: [DtcModule: Link] = [:]
     private let clearAllLock = NSLock()
-    private let blockScanLock = NSLock()
     private var clearAllIsQueuedOrRunning = false
-    private var blockScanIsQueuedOrRunning = false
-    private var blockScanStopRequested = false
     // ---------- plumbing ----------
 
     private func ui(_ f: @escaping () -> Void) { DispatchQueue.main.async(execute: f) }
@@ -110,28 +175,6 @@ final class Me7Link: ObservableObject {
         clearAllLock.lock()
         clearAllIsQueuedOrRunning = false
         clearAllLock.unlock()
-    }
-
-    private func beginBlockScan() -> Bool {
-        blockScanLock.lock()
-        defer { blockScanLock.unlock() }
-        guard !blockScanIsQueuedOrRunning else { return false }
-        blockScanIsQueuedOrRunning = true
-        blockScanStopRequested = false
-        return true
-    }
-
-    private func endBlockScan() {
-        blockScanLock.lock()
-        blockScanIsQueuedOrRunning = false
-        blockScanStopRequested = false
-        blockScanLock.unlock()
-    }
-
-    private var shouldStopBlockScan: Bool {
-        blockScanLock.lock()
-        defer { blockScanLock.unlock() }
-        return blockScanStopRequested
     }
 
     private func updateModule(_ module: DtcModule, _ change: @escaping (inout ModuleDiagnostic) -> Void) {
@@ -159,15 +202,6 @@ final class Me7Link: ObservableObject {
             defer { self.ui { self.busy = false } }
             do { try block() }
             catch ElmError.closed {
-                self.blockScanLock.lock()
-                let scanActive = self.blockScanIsQueuedOrRunning
-                self.blockScanLock.unlock()
-                if scanActive {
-                    self.ui {
-                        self.blockScanState = .fail
-                        self.blockScanStatus = "Сканирование прервано: связь с адаптером потеряна"
-                    }
-                }
                 self.elmFail("связь с адаптером потеряна")
             }
             catch { onError("\(error)") }
@@ -187,20 +221,9 @@ final class Me7Link: ObservableObject {
         clearAllText = ""
         elmState = .busy
         elmText = "Подключение к \(s.host):\(s.port)…"
-        addressSweep = AddressSweepReport()
-        ui {
-            // New connection = fresh vehicle state: found blocks and scan results reset,
-            // so the next full scan checks every address again.
-            self.discovered.removeAll()
-            self.blockScanResults = []
-            self.blockScanState = .idle
-            self.blockScanStatus = "Полный опрос ещё не запускался"
-            self.blockScanProgress = 0
-            self.blockScanTotal = 0
-        }
+        discovered.removeAll()
         job({ self.elmFail($0) }) {
             self.lastSettings = s
-            self.pausedSweep = nil
             self.workingLinks.removeAll()
             self.closeSocket()
             self.resetModules("Ожидание подключения")
@@ -242,7 +265,6 @@ final class Me7Link: ObservableObject {
         closeSocket()
         ui {
             self.discovered.removeAll()
-            if self.blockScanState == .busy { self.blockScanState = .fail }
             if self.clearAllState == .busy { self.clearAllState = .fail }
         }
         setElm(.fail, "НЕ ПОДКЛЮЧЕНО\n\(msg)")
@@ -259,11 +281,6 @@ final class Me7Link: ObservableObject {
             self.closeSocket()
             self.ui {
                 self.discovered.removeAll()
-                self.addressSweep = AddressSweepReport()
-                self.blockScanResults = []
-                self.blockScanProgress = 0
-                self.blockScanTotal = 0
-                self.blockScanState = .idle
                 self.clearAllState = .idle
             }
             self.setElm(.idle, "НЕ ПОДКЛЮЧЕНО")
@@ -303,7 +320,7 @@ final class Me7Link: ObservableObject {
         }
     }
 
-    private func routes(_ module: DtcModule, _ s: Settings, scan: Bool) -> [Link] {
+    private func routes(_ module: DtcModule, _ s: Settings) -> [Link] {
         var list: [Link] = []
         func add(_ link: Link) {
             if !list.contains(link) { list.append(link) }
@@ -312,7 +329,7 @@ final class Me7Link: ObservableObject {
         if let address = module.physical {
             let header = "81\(hx(address))F1"
             add(Link(proto: "5", initAddress: "", header: header))
-            if module == .engine && !scan {
+            if module == .engine {
                 let mode = s.proto, initByte = s.initAddress.uppercased(), engineHeader = s.header.uppercased()
                 if ["4","5"].contains(mode), ["01","11"].contains(initByte),
                    ["8101F1","8110F1","8111F1"].contains(engineHeader) {
@@ -326,10 +343,8 @@ final class Me7Link: ObservableObject {
             }
             if let slow = module.slow, !module.lighting {
                 add(Link(proto: "4", initAddress: hx(slow), header: header))
-                if !scan {
-                    add(Link(proto: "4A", initAddress: hx(slow), header: header))
-                    add(Link(proto: "4L", initAddress: hx(slow), header: header))
-                }
+                add(Link(proto: "4A", initAddress: hx(slow), header: header))
+                add(Link(proto: "4L", initAddress: hx(slow), header: header))
             }
         }
         if let address = module.tp20 { add(Link(proto: "T20", initAddress: hx(address), header: "")) }
@@ -387,6 +402,7 @@ final class Me7Link: ObservableObject {
                 guard parts.allSatisfy({ $0.count >= 5 && $0 != "Ответ пустой" }) else { return nil }
                 return Identification(bytes: first.bytes, label: parts.joined(separator: "\n"))
             }
+            return nil
         }
         for option in [0x9B,0x91] {
             let response = try requestFinal(e, "1A\(hx(option))", service: 0x1A, timeout: 8, attempts: 2)
@@ -419,8 +435,7 @@ final class Me7Link: ObservableObject {
         return nil
     }
 
-    private func probe(_ e: Elm, _ module: DtcModule, _ link: Link, _ s: Settings,
-                       scanning: Bool) throws -> (Identification?, String) {
+    private func probe(_ e: Elm, _ module: DtcModule, _ link: Link, _ s: Settings) throws -> (Identification?, String) {
         if link.proto == "OBD", let id = module.obdID {
             try e.prepareBlockScanKwpMode()
             for setup in ["ATSP6","ATH1","ATD0","ATCAF1","ATCFC1","ATSH\(hx(id,3))"] {
@@ -435,13 +450,16 @@ final class Me7Link: ObservableObject {
             return (Identification(bytes: reply, label: display), "Только сохранённые коды OBD-II")
         }
         if let reason = try prepare(e, link) { return (nil, reason) }
+        if module.lighting {
+            let id = try identify(e, module, link)
+            return (id, id == nil ? "Нет ответа HBA" : "HBA")
+        }
         let sessions = module == .engine ? s.sessions.split(separator: ",").map {
             $0.trimmingCharacters(in: .whitespaces).uppercased()
         } : module.sessions
         let firstSession = [DtcModule.engine, .transferCase, .absEsp, .climate].contains(module)
         if !firstSession, let id = try identify(e,module,link) { return (id, "Стандартный сеанс") }
-        if scanning && shouldStopBlockScan { return (nil, "Остановлено") }
-        let (session, reason) = try startSession(e, scanning ? Array(sessions.prefix(1)) : sessions)
+        let (session, reason) = try startSession(e, sessions)
         if let id = try identify(e,module,link) {
             return (id, session.map { "Сеанс \($0)" } ?? "Стандартный сеанс")
         }
@@ -461,9 +479,9 @@ final class Me7Link: ObservableObject {
         lastSettings = s
         updateModule(module) { $0 = ModuleDiagnostic(); $0.connectionState = .busy }
         var last = "Нет связи"
-        for link in routes(module, s, scan: false) {
+        for link in routes(module, s) {
             self.updateModule(module) { $0.connectionText = "Проверка · \(link.label)" }
-            let (id, detail) = try probe(e, module, link, s, scanning: false)
+            let (id, detail) = try probe(e, module, link, s)
             guard let id else { last = "\(link.label) · \(detail)"; continue }
             activeModule = module
             activeID = id.bytes
@@ -487,189 +505,6 @@ final class Me7Link: ObservableObject {
             $0 = ModuleDiagnostic()
             $0.connectionState = .fail
             $0.connectionText = message
-        }
-    }
-
-    func scanAllBlocks(_ s: Settings) {
-        guard elmState == .ok, !operationBusy, beginBlockScan() else { return }
-        let targets = BlockScanTarget.cayenne
-        let previous = Dictionary(uniqueKeysWithValues: blockScanResults.map { ($0.id, $0) })
-        blockScanState = .busy
-        blockScanProgress = 0
-        blockScanTotal = targets.count
-        blockScanStatus = "Опрос блоков 955 / 957…"
-        job({ message in
-            self.ui { self.blockScanState = .fail; self.blockScanStatus = message }
-        }) {
-            defer { self.endBlockScan() }
-            guard let e = self.elm else { throw ElmError.closed }
-            self.invalidateSession()
-            var results = targets.map { prior -> BlockScanResult in
-                if let old = previous[prior.id], old.responded { return old }
-                return BlockScanResult(target: prior)
-            }
-            for i in targets.indices {
-                if self.shouldStopBlockScan { break }
-                let m = targets[i].module
-                if !results[i].responded {
-                    for link in self.routes(m, s, scan: true) {
-                        if self.shouldStopBlockScan { break }
-                        self.ui { self.blockScanStatus = "\(i+1)/\(targets.count) · \(m.title) · \(link.label)" }
-                        let (id, detail) = try self.probe(e, m, link, s, scanning: true)
-                        let state: BlockScanAttemptState
-                        if id != nil { state = .responded }
-                        else if detail.hasPrefix("Есть сеанс") { state = .unverifiedResponse }
-                        else if detail.contains("отказ 7F") { state = .negativeResponse }
-                        else { state = .noResponse }
-                        results[i].attempts.append(BlockScanAttempt(mode: link.label,
-                            state: state, detail: id?.label ?? detail))
-                        if let id {
-                            self.workingLinks[m] = link
-                            self.ui { _ = self.discovered.insert(m) }
-                            self.updateModule(m) {
-                                $0 = ModuleDiagnostic()
-                                $0.connectionText = "Найден при опросе · \(link.label)"
-                                $0.softwareNumber = id.label
-                            }
-                            break
-                        }
-                    }
-                }
-                let snapshot = results
-                self.ui { self.blockScanResults = snapshot; self.blockScanProgress = i+1 }
-            }
-            let count = results.filter(\.responded).count
-            let stopped = self.shouldStopBlockScan
-            self.ui {
-                self.blockScanState = stopped ? .idle : .ok
-                self.blockScanStatus = (stopped ? "Остановлено" : "Опрос завершён") + " · получено ответов \(count) из \(targets.count)"
-            }
-        }
-    }
-
-    func stopBlockScan() {
-        blockScanLock.lock()
-        blockScanStopRequested = true
-        blockScanLock.unlock()
-
-        ui { self.blockScanStatus = "Останавливаю после текущей пробы…" }
-    }
-
-    func findRespondingAddresses() {
-        guard elmState == .ok, !operationBusy,
-              blockScanState != .busy, beginBlockScan() else { return }
-        let resume = addressSweep.phase == .paused
-        if !resume { addressSweep = AddressSweepReport() }
-        addressSweep.phase = .running
-        addressSweep.status = "Подготовка адаптера…"
-        blockScanState = .busy
-        worker.async {
-            var scan = resume ? self.pausedSweep ?? SweepCheckpoint() : SweepCheckpoint()
-            self.pausedSweep = nil
-            let adapter = self.elm
-            defer {
-                adapter?.finishIdentitySweep()
-
-                self.endBlockScan()
-                let finalReport = scan.report
-                self.ui {
-                    self.addressSweep = finalReport
-                    self.blockScanState = finalReport.phase == .failed ? .fail : .idle
-                }
-            }
-            guard let adapter else {
-                scan.report.phase = .failed
-                scan.report.status = "Соединение с ELM327 потеряно"
-                return
-            }
-            if let previous = self.activeModule {
-                self.updateModule(previous) { $0.connectionState = .idle; $0.connectionText = "Сеанс закрыт для поиска адресов" }
-            }
-            self.activeModule = nil
-
-            self.setEcu(.idle, "Выполняется поиск адресов")
-
-            do {
-                try self.runAddressSweep(adapter, scan: &scan)
-                let complete = scan.report.position == SweepRoute.plan.count
-                scan.report.phase = complete ? .completed : .paused
-                let identified = scan.report.findings.filter(\.hasIdentity).count
-                scan.report.status = "\(complete ? "Завершено" : "Приостановлено") · откликов по адресам и шинам: \(scan.report.findings.count), из них с ID: \(identified)."
-                if !complete { self.pausedSweep = scan }
-            } catch {
-                scan.report.phase = .failed
-                scan.report.status = "Поиск прерван: \(error). "
-                if case ElmError.closed = error { self.elmFail("связь с адаптером потеряна") }
-            }
-
-        }
-    }
-
-    private func runAddressSweep(_ adapter: Elm, scan: inout SweepCheckpoint) throws {
-        let plan = SweepRoute.plan
-        while scan.report.position < plan.count && !shouldStopBlockScan {
-            let route = plan[scan.report.position]
-            let unsupported = route.rate.map { scan.unsupportedRates.contains($0) } ?? scan.unsupportedCAN.contains(route.mode)
-            if unsupported {
-                scan.report.skipped += 1
-                scan.report.position += 1
-                continue
-            }
-            scan.report.phase = .running
-            scan.report.status = route.label
-            let progress = scan.report
-            ui { self.addressSweep = progress }
-
-            let reply = try adapter.probeIdentity(on: route, stopped: { self.shouldStopBlockScan })
-            if let rate = reply.unsupportedRate { scan.unsupportedRates.insert(rate) }
-            if reply.unsupportedCAN { scan.unsupportedCAN.insert(route.mode) }
-
-            if reply.attempted {
-                switch route.mode {
-                case .fast, .slow: scan.report.kLineAddresses.insert(route.address)
-                case .tp20: scan.report.tp20Addresses.insert(route.address)
-                case .tp16: scan.report.tp16Addresses.insert(route.address)
-                }
-            }
-            recordAddressReply(reply, on: route, report: &scan.report)
-            // A stop between two identification requests leaves this route first on resume.
-            if shouldStopBlockScan { break }
-            if !reply.attempted || reply.setupIssue != nil {
-                scan.report.skipped += 1
-            }
-            scan.report.position += 1
-        }
-    }
-
-    private func recordAddressReply(_ reply: SweepReply, on route: SweepRoute, report: inout AddressSweepReport) {
-        guard let detail = reply.identifier ?? reply.evidence else { return }
-        let module = reply.module
-        let description = module.map { "\($0.title) · \(detail)" } ?? detail
-        let id = AddressFinding.ID(address: route.address, can: route.rate == nil)
-        let finding = AddressFinding(id: id, route: route, detail: description, hasIdentity: reply.payload != nil, module: module)
-
-        if let index = report.findings.firstIndex(where: { $0.id == id }) {
-            let previous = report.findings[index]
-            if (finding.hasIdentity && !previous.hasIdentity) || (module != nil && previous.module == nil) {
-                report.findings[index] = finding
-            }
-        } else {
-            report.findings.append(finding)
-        }
-        guard let module, workingLinks[module] == nil else { return }
-        guard (route.rate != nil && module.fastInitTargets.contains(route.address)) || (route.mode == .tp20 && module.tp20 == route.address) || (route.mode == .tp16 && module.tp16 == route.address) else { return }
-        let link: Link
-        switch route.mode {
-        case .fast(let rate): link = Link(proto: "5", initAddress: "", header: route.header, rate: rate)
-        case .slow(let rate, let initByte): link = Link(proto: "4", initAddress: hx(initByte), header: route.header, rate: rate)
-        case .tp20: link = Link(proto: "T20", initAddress: hx(route.address), header: "")
-        case .tp16: link = Link(proto: "T16", initAddress: hx(route.address), header: "")
-        }
-        workingLinks[module] = link
-        ui { _ = self.discovered.insert(module) }
-        updateModule(module) {
-            $0.softwareNumber = detail
-            $0.connectionText = "Найден при поиске · \(route.label)"
         }
     }
 
@@ -795,103 +630,93 @@ final class Me7Link: ObservableObject {
         }
     }
 
-    /// Clear each supported ECU one at a time. A module is only counted as cleared when
-    /// it acknowledged the clear request and a follow-up read reports an empty list.
+    private func batchAccess(_ module: DtcModule) -> ClearBatch.Access {
+        guard activeModule == module, let link = workingLinks[module] else { return .unavailable }
+        let directed: Bool
+        switch link.proto {
+        case "OBD": return .readOnly("OBD-II · только чтение")
+        case "T20": directed = module.tp20.map { hx($0) == link.initAddress } ?? false
+        case "T16": directed = module.tp16.map { hx($0) == link.initAddress } ?? false
+        case "4", "4A", "4L", "5":
+            let target = module.physical.map { "81\(hx($0))F1" }
+            let correctHeader = link.header == target || (module == .engine && link.header == "8101F1")
+            let correctInit = link.proto == "5" || module.slow.map { hx($0) == link.initAddress } == true
+            directed = correctHeader && correctInit
+        default: directed = false
+        }
+        return module.batchAccess(activeID, dedicatedRoute: directed)
+    }
+
     func clearAllDtc(_ s: Settings) {
         guard elmState == .ok, !operationBusy, beginClearAll() else { return }
-        let requestedModules = clearableModules
         setClearAll(.busy, "Подготовка к очистке…")
-        job({ self.setClearAll(.fail, "Остановлено: \($0)") }) {
+        job({ self.setClearAll(.fail, "Остановлено · \($0)") }) {
             defer { self.endClearAll() }
+            guard let e = self.elm else { throw ElmError.closed }
+            var report = ClearBatch()
+            var passport: [Int] = []
+            var route: Link?
+            defer { self.invalidateSession() }
             do {
-                guard let e = self.elm else {
-                    self.setClearAll(.fail, "Сначала подключи ELM")
-                    return
-                }
-                var cleared: [String] = []
-                var acceptedWithRemaining: [String] = []
-                var pendingVerified: [String] = []
-                var pendingRemaining: [String] = []
-                var acceptedCount = 0
-                var failed: [String] = []
-                for module in requestedModules {
-                    self.setClearAll(.busy, "\(module.title): подключение…")
-                    do {
-                        guard try self.connectModuleOnWorker(module, e, s) else {
-                            failed.append("\(module.title): нет связи")
-                            continue
+                try ClearBatch.run(
+                    progress: { module, stage in
+                        self.setClearAll(.busy, "\(report.rows.count + 1)/\(ClearBatch.modules.count) · \(module.title) · \(stage)…")
+                    },
+                    connect: { module in
+                        guard try self.connectModuleOnWorker(module, e, s) else { return .unavailable }
+                        passport = self.activeID
+                        route = self.workingLinks[module]
+                        return self.batchAccess(module)
+                    },
+                    read: { module, access in
+                        if access != .writable {
+                            return try self.readDtcOnWorker(e, module: module)
                         }
-                        self.setClearAll(.busy, "\(module.title): стирание ошибок…")
-                        self.updateModule(module) { $0.dtcState = .busy; $0.dtcText = "Стирание ошибок…" }
-                        if module == .engine { self.setDtc(.busy, "Стирание ошибок…") }
-
-                        guard let before = try self.readDtcSnapshotForClear(e, module: module) else {
-                            self.moduleDtcFail(module, "Паспорт или память ошибок не подтверждены. Очистка пропущена.")
-                            failed.append("\(module.title) · нет подтверждения")
-                            continue
+                        guard let codes = try self.readDtcSnapshotForClear(e, module: module, batch: true),
+                              self.workingLinks[module] == route else { return nil }
+                        self.updateModule(module) {
+                            $0.dtcState = .ok
+                            $0.codes = codes
+                            $0.dtcText = codes.isEmpty ? "Ошибок нет" : "Найдено ошибок \(codes.count)"
                         }
-                        if before.isEmpty {
-                            self.updateModule(module) { $0.dtcState = .ok; $0.dtcText = "Ошибок нет"; $0.codes = [] }
-                            cleared.append(module.title)
-                            continue
+                        return codes
+                    },
+                    erase: { module in
+                        guard self.activeID == passport, self.workingLinks[module] == route,
+                              self.batchAccess(module) == .writable else {
+                            return (false, false, "Блок изменился. Удаление пропущено")
                         }
-                        let clearResponse = try self.moduleRequestFinal(e, module, "14FF00", service: 0x14, timeout: 8)
-
-                        let outcome = self.clearAckOutcome(clearResponse)
-
-                        guard outcome.acknowledged || outcome.pending else {
-                            self.moduleDtcFail(module, outcome.detail)
-                            failed.append("\(module.title): \(outcome.detail)")
-                            continue
+                        let response = try self.moduleRequestFinal(e, module, "14FF00", service: 0x14, timeout: 8)
+                        return self.clearAckOutcome(response)
+                    },
+                    verify: { module, before, reply in
+                        self.waitForPendingClearVerification(reply, module: module)
+                        guard let after = try self.readDtcOnWorker(e, module: module),
+                              self.activeModule == module, self.activeID == passport,
+                              self.workingLinks[module] == route else { return nil }
+                        self.applyClearVerification(module, before: before, remaining: after, outcome: reply)
+                        return after
+                    },
+                    record: { module, result in
+                        report.rows.append((module, result))
+                        if case .failed(let reason) = result {
+                            if self.activeModule == module { self.moduleDtcFail(module, reason) }
+                            else { self.moduleConnectionFail(module, reason) }
                         }
-                        if outcome.acknowledged { acceptedCount += 1 }
-                        self.waitForPendingClearVerification(outcome, module: module)
-                        self.setClearAll(.busy, "\(module.title): проверка результата…")
-                        guard let remaining = try self.readDtcOnWorker(e, module: module) else {
-                            failed.append("\(module.title): команда принята, но результат не удалось проверить")
-                            continue
-                        }
-                        let verification = self.applyClearVerification(module, before: before, remaining: remaining, outcome: outcome)
-                        if remaining.isEmpty {
-                            cleared.append(module.title)
-                            if outcome.pending { pendingVerified.append(module.title) }
-                        } else if outcome.pending {
-                            pendingRemaining.append("\(module.title): \(verification)")
-                        } else {
-                            acceptedWithRemaining.append("\(module.title): \(verification)")
-                        }
-                    } catch ElmError.closed {
-                        throw ElmError.closed
-                    } catch {
-                        self.moduleDtcFail(module, "ошибка обмена: \(error)")
-                        failed.append("\(module.title): ошибка обмена (\(error))")
                     }
-                }
-
-                var summary = "Положительный ответ на очистку получен для \(acceptedCount) блоков; без ошибок после проверки: \(cleared.count)."
-                if !cleared.isEmpty { summary += "\nОшибок нет: \(cleared.joined(separator: ", "))." }
-                if !pendingVerified.isEmpty {
-                    summary += "\nБлоки ответили только «обработка», но повторное чтение подтвердило пустой список: \(pendingVerified.joined(separator: ", "))."
-                }
-                if !pendingRemaining.isEmpty {
-                    summary += "\nНет итогового подтверждения, ошибки остались после повторного чтения: \(pendingRemaining.joined(separator: "; "))."
-                }
-                if !acceptedWithRemaining.isEmpty {
-                    summary += "\nКоманда принята, но коды остались или сразу появились снова: \(acceptedWithRemaining.joined(separator: "; "))."
-                }
-                if !failed.isEmpty { summary += "\nНе удалось выполнить или проверить: \(failed.joined(separator: "; "))." }
-
-                self.setClearAll(failed.isEmpty && pendingRemaining.isEmpty && acceptedWithRemaining.isEmpty ? .ok : .fail, summary)
+                )
+                self.setClearAll(report.successful ? .ok : .fail, report.summary)
             } catch ElmError.closed {
-                self.setClearAll(.fail, "Остановлено: соединение с адаптером потеряно")
+                self.setClearAll(.fail, "Остановлено · нет связи с ELM327\n\(report.summary)")
                 throw ElmError.closed
             }
         }
     }
 
-    private func readDtcSnapshotForClear(_ e: Elm, module: DtcModule) throws -> [DtcEntry]? {
+    private func readDtcSnapshotForClear(_ e: Elm, module: DtcModule, batch: Bool = false) throws -> [DtcEntry]? {
         let previous = activeID
-        guard activeModule == module, workingLinks[module]?.proto != "OBD", module.permitsClear(previous) else { return nil }
+        guard activeModule == module, workingLinks[module]?.proto != "OBD" else { return nil }
+        guard (batch ? batchAccess(module) == .writable : module.permitsClear(previous)) else { return nil }
         let id = try requestFinal(e, "1A9B", service: 0x1A, timeout: 5)
         guard id.errors.isEmpty, id.bytes == previous else { return nil }
         if module == .absEsp { Thread.sleep(forTimeInterval: 0.22) }
