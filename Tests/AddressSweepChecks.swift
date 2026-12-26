@@ -3,6 +3,7 @@ import Foundation
 @main
 enum AddressSweepChecks {
     static func main() {
+        try! KaiChecks.run()
         checkSequentialClear()
         let plan = SweepRoute.plan
         let routes = Set(plan)

@@ -9,40 +9,11 @@ struct ErrorsView: View {
     @ObservedObject var link: Me7Link
     let makeSettings: () -> Settings
     @State private var confirmClearAll = false
-    @State private var query = ""
-    private var filtered: [DtcModule] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return DtcModule.allCases.filter { m in
-            q.isEmpty || m.title.localizedCaseInsensitiveContains(q) || m.subtitle.localizedCaseInsensitiveContains(q)
-        }
-    }
-    private func tiles(_ modules: [DtcModule], title: String) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            if !modules.isEmpty {
-                if !title.isEmpty { Text(title).font(.headline) }
-                LazyVGrid(columns: columns, spacing: 11) {
-                    ForEach(modules) { module in
-                        NavigationLink(value: DiagnosticPage.module(module)) {
-                            ModuleTile(module: module, diagnostic: link.moduleDiagnostics[module] ?? ModuleDiagnostic())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(link.operationBusy)
-                    }
-                }
-            }
-        }
-    }
-
     private let columns = [GridItem(.flexible(), spacing: 11), GridItem(.flexible(), spacing: 11)]
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Выбери блок управления, чтобы прочитать или удалить его ошибки.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
                 Button {
                     confirmClearAll = true
                 } label: {
@@ -72,14 +43,15 @@ struct ErrorsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                TextField("Блок или адрес в HEX", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                    .autocorrectionDisabled()
-                tiles(filtered.filter { !$0.lighting && link.discovered.contains($0) }, title: "Найдены в этом сеансе")
-                tiles(filtered.filter { !$0.lighting && $0.isBase && !link.discovered.contains($0) }, title: "Отвечали на тестовом 955")
-                tiles(filtered.filter { $0.lighting }, title: "")
-                tiles(filtered.filter { !$0.lighting && !$0.isBase && !link.discovered.contains($0) }, title: "")
-                if filtered.isEmpty { Text("Нет совпадений").foregroundStyle(.secondary) }
+                LazyVGrid(columns: columns, spacing: 11) {
+                    ForEach(DtcModule.displayOrder(found: link.discovered)) { module in
+                        NavigationLink(value: DiagnosticPage.module(module)) {
+                            ModuleTile(module: module, diagnostic: link.moduleDiagnostics[module] ?? ModuleDiagnostic())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(link.operationBusy)
+                    }
+                }
             }
             .padding(16)
         }
@@ -165,12 +137,14 @@ struct ModuleErrorsView: View {
                 if !module.lighting {
                     errorActions
                     if !diagnostic.canClear {
-                        Text("Доступно чтение. Очистка требует подтверждённого номера блока из профиля Кай Диагност.")
+                        Text("Для удаления ошибок нужен подтверждённый номер блока.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     dtcResults
-                } else {
-                    Text("Только идентификация HBA.").font(.footnote)
+                }
+                if !diagnostic.identifiers.isEmpty {
+                    KaiToolsView(link: link, module: module, diagnostic: diagnostic)
+                        .id(diagnostic.sessionID)
                 }
             }
             .padding(16)
@@ -217,14 +191,27 @@ struct ModuleErrorsView: View {
 
     private var softwareCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Номер ПО / идентификация блока", systemImage: "number.square")
+            Label("Идентификация", systemImage: "number.square")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.secondary)
-            Text(diagnostic.softwareNumber)
-                .font(.system(size: 14, weight: .medium, design: .monospaced))
-                .foregroundStyle(diagnostic.softwareNumber == "Не прочитан" ? .secondary : .primary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            if diagnostic.identifiers.isEmpty {
+                Text(diagnostic.softwareNumber).font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                ForEach(diagnostic.identifiers.indices, id: \.self) { i in
+                    let info = diagnostic.identifiers[i]
+                    if i > 0 { Divider() }
+                    Text(info.part).font(.headline.monospaced()).textSelection(.enabled)
+                    if let software = info.software { LabeledContent("Версия ПО", value: software) }
+                    if let description = info.component { Text(description).foregroundStyle(.secondary) }
+                    if let code = info.coding { LabeledContent("Кодировка", value: KaiID.decimal(code)) }
+                    if let wsc = info.workshop { LabeledContent("Мастерская WSC", value: wsc) }
+                }
+                .font(.subheadline)
+                DisclosureGroup("Исходный ответ") {
+                    Text(diagnostic.rawIdentification)
+                        .font(.caption.monospaced()).textSelection(.enabled)
+                }.font(.caption)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

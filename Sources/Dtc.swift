@@ -45,6 +45,16 @@ enum DtcModule: String, CaseIterable, Identifiable, Hashable {
 
     var id: String { rawValue }
 
+    // One continuous grid. Keep the two lamp entries together even after a connection.
+    static func displayOrder(found: Set<DtcModule>) -> [DtcModule] {
+        let known = allCases.filter { !$0.lighting && found.contains($0) }
+        let base = allCases.filter { !$0.lighting && $0.isBase && !found.contains($0) }
+        var rest = allCases.filter { !$0.lighting && !$0.isBase && !found.contains($0) }
+        var first = known + base
+        if !first.count.isMultiple(of: 2), !rest.isEmpty { first.append(rest.removeFirst()) }
+        return first + [.leftHeadlight, .rightHeadlight] + rest
+    }
+
     // VW75x_7L (3,5,6,7,8,9) cross-checked against Kai Diagnostic.
     // CAN-only Media 3 uses its TP2.0 node as catalog key. TP1.6 only on 0x200 setup.
     private struct Info {
@@ -264,6 +274,10 @@ struct ModuleDiagnostic {
     var dtcText = "Ошибки не прочитаны"
     var codes: [DtcEntry] = []
     var canClear = false
+    let sessionID = UUID()
+    var identifiers: [KaiID] = []
+    var rawIdentification: String { identifiers.map(\.raw).joined(separator: "\n") }
+    var tools = KaiResults()
 }
 
 /// The same two bytes can represent different faults on different protocols.

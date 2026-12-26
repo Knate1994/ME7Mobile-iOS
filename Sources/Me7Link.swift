@@ -391,18 +391,16 @@ final class Me7Link: ObservableObject {
     private struct Identification {
         let bytes: [Int]
         let label: String
+        var ids: [KaiID] = []
     }
 
     private func identify(_ e: Elm, _ module: DtcModule, _ link: Link) throws -> Identification? {
         if module.lighting {
             let replies = try e.requestFramesForBlockScan("2180", timeout: 6)
-            let ids = replies.filter { $0.errors.isEmpty && $0.bytes.count == 26 && $0.bytes.starts(with: [0x61,0x80]) }
-            if let first = ids.first {
-                let parts = ids.map { Dtc.identificationText(Array($0.bytes.dropFirst(8))) }
-                guard parts.allSatisfy({ $0.count >= 5 && $0 != "Ответ пустой" }) else { return nil }
-                return Identification(bytes: first.bytes, label: parts.joined(separator: "\n"))
-            }
-            return nil
+            let frames = replies.filter { $0.bytes != [0x7F,0x21,0x78] }
+            let ids = frames.compactMap { KaiID($0.bytes, module: module) }
+            guard let first = ids.first, ids.count == frames.count, frames.allSatisfy({ $0.errors.isEmpty }) else { return nil }
+            return Identification(bytes: first.bytes, label: ids.map(\.title).joined(separator: "\n"), ids: ids)
         }
         for option in [0x9B,0x91] {
             let response = try requestFinal(e, "1A\(hx(option))", service: 0x1A, timeout: 8, attempts: 2)
@@ -419,18 +417,8 @@ final class Me7Link: ObservableObject {
                actual != module && !(actual == .kessy && module == .immobilizer && physical == nil) {
                 return nil
             }
-            let label: String
-            if option == 0x9B, payload.count >= 16,
-               payload.prefix(12).allSatisfy({ (0x20...0x7E).contains($0) }),
-               payload[12..<16].allSatisfy({ (0x20...0x7E).contains($0 & 0x7F) }) {
-                let part = Dtc.identificationText(Array(payload.prefix(12)))
-                let software = Dtc.identificationText(payload[12..<16].map { $0 & 0x7F })
-                label = "\(part) / \(software)"
-            } else {
-                label = Dtc.identificationText(payload)
-            }
-            guard label != "Ответ пустой", label.uppercased() != "HARDWARE NO", label.count >= 4 else { continue }
-            return Identification(bytes: response.bytes, label: label)
+            guard let id = KaiID(response.bytes, module: module) else { continue }
+            return Identification(bytes: response.bytes, label: id.title, ids: [id])
         }
         return nil
     }
@@ -491,6 +479,7 @@ final class Me7Link: ObservableObject {
                 $0.connectionState = .ok
                 $0.connectionText = "Подключено · \(link.label) · \(detail)"
                 $0.softwareNumber = id.label
+                $0.identifiers = id.ids
                 $0.canClear = module.permitsClear(id.bytes)
             }
             return true
@@ -581,6 +570,165 @@ final class Me7Link: ObservableObject {
             if session != nil { reply = try send() }
         }
         return reply
+    }
+
+    enum ToolAction {
+        case group(Int)
+        case channel(Int)
+        case write(KaiChange)
+        case fuel
+        case reset(KaiFuel)
+    }
+
+    func runTool(_ action: ToolAction, module: DtcModule, session: UUID) {
+        guard elmState == .ok, !operationBusy, let state = moduleDiagnostics[module],
+              state.connectionState == .ok, state.sessionID == session,
+              let id = state.identifiers.first else { return }
+        moduleDiagnostics[module]?.tools.status = "Выполняется запрос…"
+        moduleDiagnostics[module]?.tools.failed = false
+        job({ message in
+            self.updateModule(module) { $0.tools.status = message; $0.tools.failed = true }
+        }) {
+            guard let e = self.elm, self.activeModule == module, self.activeID == id.bytes,
+                  let link = self.workingLinks[module], link.proto != "OBD" else {
+                throw KaiFailure("Подключись к блоку заново")
+            }
+            var result = state.tools
+            result.failed = false
+            var backupURL: URL?
+            var sent = false
+            func send(_ bytes: [Int]) throws -> [Int] {
+                guard let service = bytes.first, self.activeModule == module,
+                      self.workingLinks[module] == link else { throw KaiFailure("Сеанс изменился") }
+                // Do not retry a write, adaptation routine or dynamic group definition.
+                if service == 0x3B || service == 0x14 || bytes.starts(with: [0x31,0xBB]) { sent = true }
+                let cmd = bytes.map { hx($0) }.joined()
+                let reply = try self.requestFinal(e, cmd, service: service, timeout: 8, attempts: 1)
+                guard reply.errors.isEmpty, reply.isPositive(service) else {
+                    throw KaiFailure(reply.negative ? "Блок отклонил запрос · \(reply)" : "Нет полного ответа от блока")
+                }
+                return reply.bytes
+            }
+            func fresh() throws -> [Int] {
+                if let reason = try self.prepare(e, link) { throw KaiFailure(reason) }
+                guard try send([0x10,0x89]).starts(with: [0x50,0x89]) else {
+                    throw KaiFailure("Диагностический сеанс не подтверждён")
+                }
+                return try send([0x1A,0x9B])
+            }
+            func check() throws {
+                guard id.supportsAdaptation(module), self.batchAccess(module) == .writable,
+                      try fresh() == id.bytes else { throw KaiFailure("Паспорт не совпал. Переподключись к блоку") }
+            }
+            func save(_ details: String) throws {
+                let folder = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                                                         appropriateFor: nil, create: true)
+                let url = folder.appendingPathComponent("Cayenne-\(module.target)-\(UUID().uuidString).txt")
+                let text = "\(Date())\n\(module.title)\n\(module.subtitle)\n\(id.title)\n\(id.raw)\n\(details)"
+                #if os(iOS)
+                try Data(text.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+                #else
+                try Data(text.utf8).write(to: url, options: .atomic)
+                #endif
+                backupURL = url
+            }
+            do {
+                switch action {
+                case .group(let group):
+                    result.group = nil
+                    result.measurements = []
+                    guard KaiGroup.allowed(group, module: module) else { throw KaiFailure("Недопустимый номер группы") }
+                    let frames = try e.requestFramesForBlockScan("21" + hx(group), timeout: 8)
+                    let replies = frames.filter { $0.bytes != [0x7F,0x21,0x78] }
+                    guard !replies.isEmpty, replies.allSatisfy({ $0.errors.isEmpty }),
+                          module.lighting || replies.count == 1 else { throw KaiFailure("Нет однозначного ответа группы") }
+                    result.measurements = try replies.flatMap { try KaiGroup.decode($0.bytes, group: group, module: module) }
+                    result.group = group
+                    result.status = ""
+                case .channel(let channel):
+                    result.channel = nil
+                    result.value = nil
+                    guard KaiChannel.allowed(module, id, channel) else { throw KaiFailure("Недоступный канал") }
+                    try check()
+                    result.value = try KaiChannel.run(module: module, id: id, channel: channel, send: send)
+                    result.channel = channel
+                    result.status = ""
+                case .write(let change):
+                    guard change.id == id, change.module == module else { throw KaiFailure("Другой блок") }
+                    try check()
+                    let details = "Канал \(change.channel) · \(change.old) → \(change.new)"
+                    if change.channel == 0 {
+                        try save(details)
+                        guard try send(change.request) == change.ack else { throw KaiFailure("Нет подтверждения кодировки") }
+                        let after = try fresh()
+                        guard after == change.verified, let updated = KaiID(after, module: module) else {
+                            throw KaiFailure("Контрольное чтение кодировки не совпало")
+                        }
+                        self.activeID = after
+                        self.updateModule(module) {
+                            $0.identifiers = [updated]
+                            $0.softwareNumber = updated.title
+                        }
+                        result.channel = nil
+                        result.value = nil
+                        result.status = "Новая кодировка подтверждена повторным чтением"
+                    } else {
+                        guard result.channel == change.channel, result.value == change.old else {
+                            throw KaiFailure("Снова прочитай канал")
+                        }
+                        _ = try KaiChannel.run(module: module, id: id, channel: change.channel, change: change,
+                                               backup: { try save(details) }, send: send)
+                        try check()
+                        let back = try KaiChannel.run(module: module, id: id, channel: change.channel, send: send)
+                        guard back == change.new else { throw KaiFailure("Контрольное чтение канала не совпало") }
+                        result.value = back
+                        result.status = "Значение подтверждено повторным чтением"
+                    }
+                case .fuel, .reset:
+                    guard module == .engine, ["4","4A","4L","5"].contains(link.proto) else {
+                        throw KaiFailure("Для коррекций 0045 требуется подключение по K-Line")
+                    }
+                    var previous: KaiFuel?
+                    if case .reset(let preview) = action {
+                        guard result.fuel == preview, !preview.zero else { throw KaiFailure("Снова прочитай коррекции") }
+                        previous = preview
+                    }
+                    result.fuel = nil
+                    try check()
+                    let fuel = try KaiFuel.sample(id: id, previous: previous, backup: {
+                        guard let original = previous else { throw KaiFailure("Нет исходных данных") }
+                        let dtcs = original.faults.map { $0.rawWord + " " + hx($0.status) }.joined(separator: "\n")
+                        try save(original.description + "\n" + dtcs)
+                    }, send: send)
+                    result.fuel = fuel
+                    result.status = previous == nil ? "" : "Сброс подтверждён двумя замерами"
+                    self.updateModule(module) {
+                        $0.codes = fuel.faults
+                        $0.dtcState = .ok
+                        $0.dtcText = fuel.faults.isEmpty ? "Ошибок нет" : "Найдено ошибок \(fuel.faults.count)"
+                    }
+                }
+            } catch ElmError.closed {
+                throw ElmError.closed
+            } catch {
+                result.failed = true
+                result.status = "\(error)"
+                if sent {
+                    result.status += ". Результат записи неизвестен. Перечитай блок."
+                    result.fuel = nil
+                    result.channel = nil
+                    result.value = nil
+                    self.invalidateSession()
+                    self.updateModule(module) {
+                        $0.dtcState = .idle
+                        $0.codes = []
+                    }
+                }
+            }
+            if let backupURL { result.backup = backupURL }
+            let snapshot = result
+            self.updateModule(module) { $0.tools = snapshot }
+        }
     }
 
     func readDtc(_ module: DtcModule) {
