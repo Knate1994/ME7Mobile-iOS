@@ -2,6 +2,7 @@ import Foundation
 
 enum KaiChecks {
     static func run() throws {
+        perControllerTools()
         for found: Set<DtcModule> in [[], [.engine,.kessy], Set(DtcModule.allCases)] {
             let cards = DtcModule.displayOrder(found: found)
             precondition(Set(cards) == Set(DtcModule.allCases) && cards.count == 41)
@@ -52,6 +53,34 @@ enum KaiChecks {
         try channels(ids[.parkAssist]!,ids[.climate]!)
         try fuel(ids[.engine]!)
         print("Kai: verified 17 KWP profiles, both HBA routes, coding, channel and mixture checks")
+    }
+
+    private static func perControllerTools() {
+        precondition(ModuleFunction.allCases.map(\.rawValue) == ["02", "07", "08", "10"])
+        var cards: [DtcModule: ModuleDiagnostic] = [:]
+        for (index, module) in DtcModule.allCases.enumerated() {
+            var state = ModuleDiagnostic()
+            precondition(state.identifiers.isEmpty && state.draft.source(id: nil) == nil)
+            state.draft.original = String(index)
+            state.draft.proposedCode = String(index + 1)
+            state.draft.channel = String(index + 2)
+            state.draft.group = String(index + 3)
+            state.tools.measurements = [module.title]
+            cards[module] = state
+        }
+        precondition(Set(cards.values.map(\.sessionID)).count == DtcModule.allCases.count)
+        for (index, module) in DtcModule.allCases.enumerated() {
+            let item = cards[module]!
+            precondition(item.draft.source(id: nil) == index && item.draft.code(id: nil) == String(index + 1))
+            precondition(item.draft.channel == String(index + 2) && item.draft.group == String(index + 3))
+            precondition(item.tools.measurements == [module.title])
+        }
+        let session = cards[.engine]!.sessionID
+        cards[.engine] = ModuleDiagnostic()
+        precondition(cards[.engine]!.sessionID != session && cards[.engine]!.draft.code(id: nil).isEmpty)
+        precondition(cards[.transmission]!.draft.code(id: nil) == "2")
+        precondition(cards[.engine]!.tools.measurements.isEmpty)
+        print("Verified isolated controller inputs and results in all 41 cards")
     }
 
     private static func channels(_ park: KaiID, _ climate: KaiID) throws {

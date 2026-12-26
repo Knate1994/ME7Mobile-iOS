@@ -74,7 +74,46 @@ struct KaiID: Equatable {
     }
 }
 
+enum ModuleFunction: String, CaseIterable, Identifiable {
+    case faults = "02"
+    case coding = "07"
+    case groups = "08"
+    case adaptation = "10"
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .faults: return "Ошибки"
+        case .coding: return "Кодировка"
+        case .groups: return "Измерения"
+        case .adaptation: return "Адаптация"
+        }
+    }
+}
+
+// These entries live in the selected controller's diagnostic session.
+// A fresh connection never inherits the draft or authorisation of an old session.
+struct KaiDraft {
+    var original = ""
+    var proposedCode: String?
+    var group: String?
+    var channel = "1"
+    var edit: String?
+
+    func source(id: KaiID?) -> Int? {
+        if let code = id?.coding { return code }
+        guard let n = Int(original), (0...0xFFFFFF).contains(n) else { return nil }
+        return n
+    }
+
+    func code(id: KaiID?) -> String {
+        proposedCode ?? source(id: id).map(KaiID.decimal) ?? ""
+    }
+}
+
 struct KaiResults {
+    var lastFunction: ModuleFunction?
+    var backupFunction: ModuleFunction?
     var group: Int?
     var measurements: [String] = []
     var channel: Int?

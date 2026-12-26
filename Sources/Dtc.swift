@@ -278,6 +278,7 @@ struct ModuleDiagnostic {
     var identifiers: [KaiID] = []
     var rawIdentification: String { identifiers.map(\.raw).joined(separator: "\n") }
     var tools = KaiResults()
+    var draft = KaiDraft()
 }
 
 /// The same two bytes can represent different faults on different protocols.

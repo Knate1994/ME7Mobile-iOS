@@ -578,12 +578,21 @@ final class Me7Link: ObservableObject {
         case write(KaiChange)
         case fuel
         case reset(KaiFuel)
+
+        var function: ModuleFunction {
+            switch self {
+            case .group: return .groups
+            case .channel, .fuel, .reset: return .adaptation
+            case .write(let change): return change.channel == 0 ? .coding : .adaptation
+            }
+        }
     }
 
     func runTool(_ action: ToolAction, module: DtcModule, session: UUID) {
         guard elmState == .ok, !operationBusy, let state = moduleDiagnostics[module],
               state.connectionState == .ok, state.sessionID == session,
               let id = state.identifiers.first else { return }
+        moduleDiagnostics[module]?.tools.lastFunction = action.function
         moduleDiagnostics[module]?.tools.status = "Выполняется запрос…"
         moduleDiagnostics[module]?.tools.failed = false
         job({ message in
@@ -594,6 +603,7 @@ final class Me7Link: ObservableObject {
                 throw KaiFailure("Подключись к блоку заново")
             }
             var result = state.tools
+            result.lastFunction = action.function
             result.failed = false
             var backupURL: URL?
             var sent = false
@@ -668,6 +678,7 @@ final class Me7Link: ObservableObject {
                         self.updateModule(module) {
                             $0.identifiers = [updated]
                             $0.softwareNumber = updated.title
+                            $0.draft = KaiDraft()
                         }
                         result.channel = nil
                         result.value = nil
@@ -725,9 +736,15 @@ final class Me7Link: ObservableObject {
                     }
                 }
             }
-            if let backupURL { result.backup = backupURL }
+            if let backupURL {
+                result.backup = backupURL
+                result.backupFunction = action.function
+            }
             let snapshot = result
-            self.updateModule(module) { $0.tools = snapshot }
+            self.updateModule(module) {
+                $0.tools = snapshot
+                if action.function == .adaptation { $0.draft.edit = nil }
+            }
         }
     }
 

@@ -6,10 +6,16 @@ struct KaiToolsView: View {
     let module: DtcModule
     let diagnostic: ModuleDiagnostic
 
-    @State private var code = ""
-    @State private var group = "1"
-    @State private var channel = "1"
-    @State private var edit = ""
+    let function: ModuleFunction
+    @Binding var draft: KaiDraft
+
+    private var id: KaiID? { diagnostic.identifiers.first }
+    private var code: String { draft.code(id: id) }
+    private var group: String { draft.group ?? (module.lighting ? "128" : "1") }
+    private var channel: String { draft.channel }
+    private var edit: String { draft.edit ?? result.value.map { String($0) } ?? "" }
+    private var connected: Bool { diagnostic.connectionState == .ok && link.elmState == .ok }
+    private var matched: Bool { id?.supportsAdaptation(module) == true }
     @State private var importing = false
     @State private var importChannel = 0
     @State private var issue = ""
@@ -19,7 +25,7 @@ struct KaiToolsView: View {
 
     private var result: KaiResults { diagnostic.tools }
     private var offline: Bool {
-        link.operationBusy || link.elmState != .ok || diagnostic.connectionState != .ok
+        link.operationBusy || !connected || id == nil
     }
 
     private func run(_ action: Me7Link.ToolAction) {
@@ -29,40 +35,37 @@ struct KaiToolsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
-            if let id = diagnostic.identifiers.first {
-                if let original = id.coding {
-                    DisclosureGroup("07 · Кодировка") { coding(id, original) }
-                    Divider()
-                }
-                DisclosureGroup("08 · Измеряемые группы") { measurements }
-                if id.supportsAdaptation(module) {
-                    Divider()
-                    DisclosureGroup("10 · Адаптация") {
-                        if module == .engine { fuel }
-                        else { adaptation }
-                    }
-                }
-                if !result.status.isEmpty {
-                    Text(result.status).font(.footnote)
-                        .foregroundStyle(result.failed ? Color.red : Color.secondary)
-                }
-                if !issue.isEmpty { Text(issue).font(.footnote).foregroundStyle(.red) }
-                if let file = result.backup {
-                    ShareLink(item: file) { Label("Копия до записи", systemImage: "square.and.arrow.up") }
-                }
+            switch function {
+            case .faults: EmptyView()
+            case .coding: codePanel
+            case .groups:
+                Text("Измеряемые группы").font(.headline)
+                measurements
+            case .adaptation: adaptationPanel
+            }
+            if connected && id == nil {
+                Text("Блок ответил по OBD-II. Для этой функции нужен паспорт KWP.")
+                    .foregroundStyle(.secondary).font(.footnote)
+            }
+            if result.lastFunction == function && !result.status.isEmpty {
+                Text(result.status).font(.footnote)
+                    .foregroundStyle(result.failed ? Color.red : Color.secondary)
+            }
+            if !issue.isEmpty { Text(issue).font(.footnote).foregroundStyle(.red) }
+            if result.backupFunction == function, let file = result.backup {
+                ShareLink(item: file) { Label("Копия до записи", systemImage: "square.and.arrow.up") }
             }
         }
         .font(.subheadline)
         .padding(15)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-        .onAppear {
-            if module.lighting { group = "128" }
-            if let current = diagnostic.identifiers.first?.coding { code = KaiID.decimal(current) }
+        .onChange(of: function) { _ in
+            issue = ""
+            proposed = nil
+            confirmWrite = false
+            confirmReset = false
         }
-        .onChange(of: diagnostic.identifiers) { ids in
-            if let current = ids.first?.coding { code = KaiID.decimal(current) }
-        }
-        .onChange(of: result.value) { value in edit = value.map { String($0) } ?? "" }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { selection in
             do {
                 guard !offline, let id = diagnostic.identifiers.first else { throw KaiFailure("Сеанс завершён") }
@@ -117,7 +120,7 @@ struct KaiToolsView: View {
     }
 
     private func proofButton(_ ch: Int) -> some View {
-        Button("Проверить эталон .kai955") {
+        Button(ch == 0 ? "Записать кодировку…" : "Записать адаптацию…") {
             issue = ""
             importChannel = ch
             importing = true
@@ -125,10 +128,32 @@ struct KaiToolsView: View {
         .buttonStyle(.bordered).disabled(offline)
     }
 
-    private func coding(_ id: KaiID, _ original: Int) -> some View {
+    @ViewBuilder
+    private var codePanel: some View {
+        Text("Короткая кодировка").font(.headline)
+        if module.lighting {
+            Text("Для этого адреса HBA кодировка не подтверждена.").foregroundStyle(.secondary)
+        } else {
+            if let current = id?.coding {
+                LabeledContent(connected ? "Прочитана из блока" : "Последнее чтение", value: KaiID.decimal(current))
+            } else {
+                if let id {
+                    Text(id.bytes.starts(with: [0x5A,0x91])
+                         ? "Получен номер оборудования без кодировки."
+                         : "В паспорте блока нет трёхбайтовой кодировки.").foregroundStyle(.secondary)
+                }
+                Text("Для сравнения без записи введи исходное значение вручную.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                number("Исходная", $draft.original, digits: 8)
+            }
+            if let original = draft.source(id: id) { coding(original) }
+            else if !draft.original.isEmpty { Text("Введи число от 0 до 16777215").foregroundStyle(.orange) }
+        }
+    }
+
+    private func coding(_ original: Int) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            LabeledContent("Исходная", value: KaiID.decimal(original))
-            number("Новая", $code, digits: 8)
+            number("Новая", Binding(get: { code }, set: { draft.proposedCode = $0 }), digits: 8)
             if let next = Int(code), (0...0xFFFFFF).contains(next) {
                 let changes = (0..<24).filter { (original ^ next) & (1 << $0) != 0 }
                 Text(changes.isEmpty ? "Без изменений" : "Изменены биты " + changes.map { String($0) }.joined(separator: ", "))
@@ -136,7 +161,7 @@ struct KaiToolsView: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 8), spacing: 5) {
                     ForEach((0..<24).reversed(), id: \.self) { bit in
                         Button {
-                            code = KaiID.decimal(next ^ (1 << bit))
+                            draft.proposedCode = KaiID.decimal(next ^ (1 << bit))
                         } label: {
                             VStack(spacing: 2) {
                                 Text(String(bit)).font(.caption2)
@@ -149,24 +174,26 @@ struct KaiToolsView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                if next != original { Button("Вернуть исходную") { code = KaiID.decimal(original) } }
-                if module == .climate && id.supportsAdaptation(module) {
-                    Text("Для записи нужна подтверждённая кодировка климата от 0 до 99990 с шагом 10 и эталон перехода.")
+                if next != original { Button("Вернуть исходную") { draft.proposedCode = nil } }
+                if module == .climate && matched && id?.coding != nil {
+                    Text("Для записи выбери эталон .kai955. Диапазон 0–99990, шаг 10.")
                         .font(.caption).foregroundStyle(.secondary)
                     proofButton(0).disabled(next == original || next > 99990 || !next.isMultiple(of: 10))
-                } else {
-                    Text("Доступны просмотр и сравнение.").font(.caption).foregroundStyle(.secondary)
+                } else if id?.coding != nil {
+                    Text("Для этого блока доступны просмотр и сравнение.").font(.caption).foregroundStyle(.secondary)
                 }
             } else { Text("Введи число от 0 до 16777215").foregroundStyle(.orange) }
-            let backup = "\(module.title)\n\(module.subtitle)\n\(id.title)\n\(KaiID.decimal(original))\n\(id.raw)"
-            ShareLink(item: backup) { Label("Сохранить исходную", systemImage: "square.and.arrow.up") }
+            if let id, id.coding != nil {
+                let backup = "\(module.title)\n\(module.subtitle)\n\(id.title)\n\(KaiID.decimal(original))\n\(id.raw)"
+                ShareLink(item: backup) { Label("Сохранить исходную", systemImage: "square.and.arrow.up") }
+            }
         }
         .padding(.top, 12)
     }
 
     private var measurements: some View {
         VStack(alignment: .leading, spacing: 10) {
-            number("Группа", $group, digits: 3)
+            number("Группа", Binding(get: { group }, set: { draft.group = $0 }), digits: 3)
             if module.lighting { Text("128, 192–198, 200, 201").font(.caption) }
             Button("Прочитать группу") { if let g = Int(group) { run(.group(g)) } }
                 .buttonStyle(.bordered)
@@ -180,17 +207,35 @@ struct KaiToolsView: View {
         .padding(.top, 12)
     }
 
+    @ViewBuilder
+    private var adaptationPanel: some View {
+        Text("Адаптация · \(module.title)").font(.headline)
+        switch module {
+        case .engine, .parkAssist, .climate, .seatAdjustment:
+            if let id, !matched {
+                Text("Для \(id.title) нет подтверждённого профиля адаптации.")
+                    .foregroundStyle(.secondary)
+            }
+            if module == .engine { fuel }
+            else { adaptation }
+        default:
+            Text("Для этого блока в «Кай Диагност» нет профиля чтения и записи каналов.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private var adaptation: some View {
         VStack(alignment: .leading, spacing: 10) {
-            number("Канал", $channel, digits: 3)
+            number("Канал", $draft.channel, digits: 3)
             Text("Проверка чтения · 1–255, кроме служебного канала 50").font(.caption).foregroundStyle(.secondary)
             let ch = Int(channel) ?? 0
             Button("Прочитать канал") { run(.channel(ch)) }
-                .buttonStyle(.bordered).disabled(offline || !(1...255).contains(ch) || ch == 50)
+                .buttonStyle(.bordered).disabled(offline || !matched || !(1...255).contains(ch) || ch == 50)
             if ch == result.channel, let old = result.value {
                 LabeledContent("Значение", value: String(old))
                 if module == .parkAssist && (1...2).contains(ch) && (1...100).contains(old) {
-                    number("Новое · 1–100", $edit, digits: 3)
+                    number("Новое · 1–100", Binding(get: { edit }, set: { draft.edit = $0 }), digits: 3)
+                    Text("Для записи выбери эталон .kai955.").font(.caption).foregroundStyle(.secondary)
                     proofButton(ch).disabled(!(1...100).contains(Int(edit) ?? 0) || Int(edit) == old)
                 }
             }
@@ -203,7 +248,7 @@ struct KaiToolsView: View {
             Text("Коррекции смеси · ME7.1.1 0045").font(.headline)
             Text("Автомобиль стоит, селектор в P. Зажигание включено, двигатель заглушён.")
                 .font(.caption).foregroundStyle(.secondary)
-            Button("Прочитать коррекции") { run(.fuel) }.buttonStyle(.bordered).disabled(offline)
+            Button("Прочитать коррекции") { run(.fuel) }.buttonStyle(.bordered).disabled(offline || !matched)
             if let preview = result.fuel {
                 Text(preview.description).font(.caption.monospaced())
                 if !preview.zero {

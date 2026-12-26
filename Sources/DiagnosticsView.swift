@@ -48,6 +48,7 @@ struct ErrorsView: View {
                         NavigationLink(value: DiagnosticPage.module(module)) {
                             ModuleTile(module: module, diagnostic: link.moduleDiagnostics[module] ?? ModuleDiagnostic())
                         }
+                        .accessibilityIdentifier("module." + module.rawValue)
                         .buttonStyle(.plain)
                         .disabled(link.operationBusy)
                     }
@@ -59,7 +60,7 @@ struct ErrorsView: View {
         .navigationTitle("Ошибки")
         .navigationDestination(for: DiagnosticPage.self) { page in
             switch page {
-            case .module(let module): ModuleErrorsView(link: link, module: module, makeSettings: makeSettings)
+            case .module(let module): ModuleErrorsView(link: link, module: module, makeSettings: makeSettings).id(module)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -114,6 +115,8 @@ struct ModuleErrorsView: View {
     let makeSettings: () -> Settings
     @State private var confirmClear = false
     @State private var showingCodes = false
+    @State private var function: ModuleFunction = .faults
+    @State private var awaitingAdapter = false
 
     private var diagnostic: ModuleDiagnostic {
         link.moduleDiagnostics[module] ?? ModuleDiagnostic()
@@ -131,20 +134,37 @@ struct ModuleErrorsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 moduleHeader
-                StatusBox(state: diagnostic.connectionState, text: diagnostic.connectionText)
-                softwareCard
-                connectionButton
-                if !module.lighting {
-                    errorActions
-                    if !diagnostic.canClear {
-                        Text("Для удаления ошибок нужен подтверждённый номер блока.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    dtcResults
+                functionMenu
+                if link.elmState == .fail || link.elmState == .busy {
+                    StatusBox(state: link.elmState, text: link.elmText)
+                } else if diagnostic.connectionState != .idle {
+                    StatusBox(state: diagnostic.connectionState, text: diagnostic.connectionText)
                 }
-                if !diagnostic.identifiers.isEmpty {
-                    KaiToolsView(link: link, module: module, diagnostic: diagnostic)
+                connectionButton
+                if function == .faults {
+                    softwareCard
+                    if !module.lighting {
+                        errorActions
+                        if !diagnostic.canClear {
+                            Text("Для удаления ошибок нужен подтверждённый номер блока.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        dtcResults
+                    } else {
+                        Text("Для HBA доступны идентификация и измерения.").font(.footnote)
+                    }
+                } else {
+                    let session = diagnostic.sessionID
+                    KaiToolsView(link: link, module: module, diagnostic: diagnostic, function: function,
+                                 draft: Binding(
+                                    get: { link.moduleDiagnostics[module]?.draft ?? KaiDraft() },
+                                    set: { draft in
+                                        guard link.moduleDiagnostics[module]?.sessionID == session else { return }
+                                        link.moduleDiagnostics[module]?.draft = draft
+                                    }
+                                 ))
                         .id(diagnostic.sessionID)
+                    if !diagnostic.identifiers.isEmpty { softwareCard }
                 }
             }
             .padding(16)
@@ -161,8 +181,14 @@ struct ModuleErrorsView: View {
         }
         .sheet(isPresented: $showingCodes) { DtcLookup(module: module) }
         .toolbar(.visible, for: .navigationBar)
+        .onChange(of: link.operationBusy) { running in
+            guard awaitingAdapter, !running else { return }
+            awaitingAdapter = false
+            if canConnect { link.connectModule(module, makeSettings()) }
+        }
+        .onDisappear { awaitingAdapter = false }
         .task(id: link.elmState) {
-            guard module == .absEsp, canConnect, !busy, diagnostic.connectionState == .idle else { return }
+            guard !awaitingAdapter, module == .absEsp, canConnect, !busy, diagnostic.connectionState == .idle else { return }
             link.connectModule(module, makeSettings())
         }
         .confirmationDialog("Удалить ошибки из блока «\(module.title)»?", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -170,6 +196,36 @@ struct ModuleErrorsView: View {
             Button("Отмена", role: .cancel) {}
         } message: {
             Text("Будут удалены коды только из выбранного блока. Сохраните коды до очистки. Возможна потеря стоп-кадров и сброс адаптаций двигателя.")
+        }
+    }
+
+    private var functionMenu: some View {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
+            ForEach(ModuleFunction.allCases) { item in
+                let selected = item == function
+                Button {
+                    function = item
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(item.rawValue)
+                            .font(.caption.monospacedDigit().weight(.bold))
+                            .foregroundStyle(selected ? Color.white : Color.cyan)
+                        Text(item.title).font(.subheadline.weight(.semibold))
+                            .lineLimit(1).minimumScaleFactor(0.78)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .foregroundStyle(selected ? Color.white : Color.primary)
+                    .background(selected ? Color.blue : Color(uiColor: .secondarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.title)
+                .accessibilityIdentifier("function." + item.rawValue)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
         }
     }
 
@@ -218,18 +274,32 @@ struct ModuleErrorsView: View {
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
+    private var connectionTitle: String {
+        if awaitingAdapter || diagnostic.connectionState == .busy { return "Подключение…" }
+        if link.elmState != .ok { return "Подключить ELM327 и блок" }
+        if function == .coding && !module.lighting {
+            return diagnostic.connectionState == .ok ? "Перечитать кодировку" : "Подключиться и считать кодировку"
+        }
+        return diagnostic.connectionState == .ok ? "Переподключиться" : "Подключиться к блоку"
+    }
+
     private var connectionButton: some View {
         Button {
-            link.connectModule(module, makeSettings())
+            if link.elmState == .ok {
+                link.connectModule(module, makeSettings())
+            } else {
+                link.connectElm(makeSettings())
+                awaitingAdapter = link.elmState == .busy
+            }
         } label: {
-            Label(diagnostic.connectionState == .ok ? "Переподключиться" : "Подключиться к блоку", systemImage: "bolt.horizontal.circle.fill")
+            Label(connectionTitle, systemImage: "bolt.horizontal.circle.fill")
                 .font(.system(size: 15, weight: .bold))
                 .frame(maxWidth: .infinity)
                 .frame(height: 50)
         }
         .buttonStyle(.borderedProminent)
         .tint(.cyan)
-        .disabled(!canConnect || busy)
+        .disabled(busy || link.elmState == .busy)
     }
 
     private var errorActions: some View {
