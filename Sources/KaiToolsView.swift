@@ -130,10 +130,10 @@ struct KaiToolsView: View {
 
     @ViewBuilder
     private var codePanel: some View {
-        Text("Короткая кодировка").font(.headline)
         if module.lighting {
-            Text("Для этого адреса HBA кодировка не подтверждена.").foregroundStyle(.secondary)
+            HBACodingView(link: link, choices: link.hbaChoices, module: module, ids: diagnostic.identifiers)
         } else {
+            Text("Короткая кодировка").font(.headline)
             if let current = id?.coding {
                 LabeledContent(connected ? "Прочитана из блока" : "Последнее чтение", value: KaiID.decimal(current))
             } else {

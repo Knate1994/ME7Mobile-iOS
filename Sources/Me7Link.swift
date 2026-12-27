@@ -139,6 +139,8 @@ final class Me7Link: ObservableObject {
     @Published var moduleDiagnostics: [DtcModule: ModuleDiagnostic] = Dictionary(
         uniqueKeysWithValues: DtcModule.allCases.map { ($0, ModuleDiagnostic()) }
     )
+    @Published private(set) var hbaCheck = HBACheck.idle
+    let hbaChoices = HBAChoices()
     @Published var clearAllState = LinkState.idle
     @Published var clearAllText = ""
     @Published var discovered: Set<DtcModule> = []
@@ -187,6 +189,7 @@ final class Me7Link: ObservableObject {
 
     private func resetModules(_ text: String) {
         ui {
+            self.hbaCheck = .idle
             self.moduleDiagnostics = Dictionary(uniqueKeysWithValues: DtcModule.allCases.map {
                 var value = ModuleDiagnostic()
                 value.connectionText = text
@@ -454,6 +457,49 @@ final class Me7Link: ObservableObject {
         return (nil, session == nil ? reason : "Есть сеанс без идентификатора")
     }
 
+    /// One physical K-line address at a time. Never use a CAN node number as a side.
+    func checkBothHeadlights() {
+        guard elmState == .ok, !operationBusy else { return }
+        hbaCheck = .reading
+        job({ reason in
+            self.ui {
+                for module in [DtcModule.leftHeadlight, .rightHeadlight] {
+                    self.moduleDiagnostics[module] = ModuleDiagnostic()
+                    self.discovered.remove(module)
+                }
+                self.hbaCheck = .failed(reason)
+            }
+        }) {
+            guard let e = self.elm else { throw ElmError.closed }
+            self.invalidateSession()
+            var currentAddress: Int?
+            let pair = try HBACheck.readPair { address, group in
+                if currentAddress != address {
+                    currentAddress = nil
+                    let route = Link(proto: "5", initAddress: "", header: "81\(hx(address))F1")
+                    if let reason = try self.prepare(e, route) {
+                        throw KaiFailure("HBA \(hx(address)) · \(reason)")
+                    }
+                    currentAddress = address
+                }
+                return try e.requestFramesForBlockScan(group.command, timeout: 6)
+            }
+            self.ui {
+                for reading in pair {
+                    let module: DtcModule = reading.address == 0x71 ? .leftHeadlight : .rightHeadlight
+                    guard let info = KaiID(reading.profile.passport, module: module) else { continue }
+                    var card = ModuleDiagnostic()
+                    card.identifiers = [info]
+                    card.softwareNumber = info.title
+                    card.connectionText = "Паспорт проверен. Сеанс завершён"
+                    self.moduleDiagnostics[module] = card
+                    self.discovered.insert(module)
+                }
+                self.hbaCheck = .checked(pair)
+            }
+        }
+    }
+
     func connectModule(_ module: DtcModule, _ s: Settings) {
         guard elmState == .ok, !operationBusy else { return }
         job({ self.moduleConnectionFail(module, $0) }) {
@@ -464,6 +510,7 @@ final class Me7Link: ObservableObject {
 
     private func connectModuleOnWorker(_ module: DtcModule, _ e: Elm, _ s: Settings) throws -> Bool {
         invalidateSession()
+        if module.lighting { ui { self.hbaCheck = .idle } }
         lastSettings = s
         updateModule(module) { $0 = ModuleDiagnostic(); $0.connectionState = .busy }
         var last = "Нет связи"

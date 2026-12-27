@@ -151,7 +151,7 @@ struct ModuleErrorsView: View {
                         }
                         dtcResults
                     } else {
-                        Text("Для HBA доступны идентификация и измерения.").font(.footnote)
+                        Text("Сторона и комплектация фары — в разделе «07 Кодировка».").font(.footnote)
                     }
                 } else {
                     let session = diagnostic.sessionID

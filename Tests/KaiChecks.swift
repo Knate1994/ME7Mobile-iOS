@@ -2,6 +2,7 @@ import Foundation
 
 enum KaiChecks {
     static func run() throws {
+        try HBAChecks.run()
         perControllerTools()
         for found: Set<DtcModule> in [[], [.engine,.kessy], Set(DtcModule.allCases)] {
             let cards = DtcModule.displayOrder(found: found)
