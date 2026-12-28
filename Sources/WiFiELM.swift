@@ -50,7 +50,11 @@ final class WiFiELM {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         let params = NWParameters(tls:nil, tcp:tcp)
+        #if os(iOS)
         params.requiredInterfaceType = .wifi
+        #else
+        params.requiredInterfaceType = .loopback
+        #endif
         let c = NWConnection(host: .ipv4(ip), port: p, using: params)
         connection = c
         let _: String = try await withCheckedThrowingContinuation { continuation in

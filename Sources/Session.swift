@@ -1,5 +1,8 @@
 import Foundation
+import Combine
+#if os(iOS)
 import UIKit
+#endif
 
 @MainActor
 final class Session: ObservableObject {
@@ -26,13 +29,20 @@ final class Session: ObservableObject {
     private var channel: WiFiELM?
     private var file: FileHandle?
     private var began = 0.0
+    #if os(iOS)
     private let folder = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+    #else
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    #endif
     private let utc = ISO8601DateFormatter()
     private var known = Set<Int>()
     var active: [Sensor] { available.filter { chosen.contains($0) } }
     var busy: Bool { reading || requested }
 
     init() {
+        #if os(macOS)
+        try? FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        #endif
         utc.formatOptions = [.withInternetDateTime,.withFractionalSeconds]
         refresh()
     }
@@ -86,7 +96,9 @@ final class Session: ObservableObject {
                 connecting = false
                 online = true
                 state = scan.note.isEmpty ? "Двигатель на связи · доступно каналов \(available.count)" : scan.note
+                #if os(iOS)
                 UIApplication.shared.isIdleTimerDisabled = true
+                #endif
                 while channel === elm {
                     if requested {
                         try await readFaults(elm)
@@ -148,7 +160,9 @@ final class Session: ObservableObject {
         missing = ""
         period = 0
         state = reason
+        #if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = false
+        #endif
     }
 
     func scan() {
