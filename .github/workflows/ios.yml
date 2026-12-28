@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   ios:
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -17,10 +17,8 @@ jobs:
           xcrun swiftc Sources/OBD.swift Tests/main.swift -o "$RUNNER_TEMP/obd"
           "$RUNNER_TEMP/obd"
       - name: Build and verify IPA
-        if: hashFiles('Sources/App.swift') != ''
         run: bash build.sh
       - uses: actions/upload-artifact@v4
-        if: hashFiles('Sources/App.swift') != ''
         with:
           name: MED91Log-iPhone
           path: build/MED91Log.ipa
