@@ -1,4 +1,4 @@
-name: ME7Mobile
+name: MED91Log
 options:
   bundleIdPrefix: com.oleg
   deploymentTarget:
@@ -8,30 +8,31 @@ settings:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
-    CODE_SIGNING_ALLOWED: "NO"
-    CODE_SIGNING_REQUIRED: "NO"
-    CODE_SIGN_IDENTITY: ""
 targets:
-  ME7Mobile:
+  MED91Log:
     type: application
     platform: iOS
     sources:
-      - path: Sources
-      - path: Assets.xcassets
-      - path: Resources
-        buildPhase: resources
+      - Sources
+      - Assets.xcassets
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: ME7Mobile
+        CFBundleDisplayName: MED9 Log
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        NSLocalNetworkUsageDescription: "Подключение к Wi-Fi адаптеру ELM327 (192.168.0.10) для связи с блоком двигателя"
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        NSLocalNetworkUsageDescription: "Связь с адаптером ELM327 по Wi-Fi для чтения данных двигателя и ошибок."
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.oleg.me7mobile
+        PRODUCT_BUNDLE_IDENTIFIER: com.oleg.med91log
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
+schemes:
+  MED91Log:
+    build:
+      targets:
+        MED91Log: all

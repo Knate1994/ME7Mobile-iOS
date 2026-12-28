@@ -1,35 +1,27 @@
-name: build-ipa
-
+name: MED9 Log iPhone
 on:
   push:
+    branches: [med91-ios]
   workflow_dispatch:
-
+permissions:
+  contents: read
 jobs:
-  build:
+  ios:
     runs-on: macos-15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-
-      - name: Generate Xcode project
+      - name: Test engine replies
         run: |
-          brew install xcodegen librsvg
-          mkdir -p Assets.xcassets/AppIcon.appiconset
-          rsvg-convert -w 1024 -h 1024 Assets/ME7Mobile-icon.svg -o Assets.xcassets/AppIcon.appiconset/AppIcon.png
-          xcodegen generate
-
-      - name: Build (unsigned, Sideloadly signs it with your Apple ID)
-        run: |
-          xcodebuild -project ME7Mobile.xcodeproj -target ME7Mobile -configuration Release \
-            -sdk iphoneos SYMROOT="$PWD/build" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
-
-      - name: Package IPA
-        run: |
-          mkdir Payload
-          cp -R build/Release-iphoneos/ME7Mobile.app Payload/
-          zip -qr ME7Mobile.ipa Payload
-
+          set -eu
+          xcrun swiftc Sources/OBD.swift Tests/main.swift -o "$RUNNER_TEMP/obd"
+          "$RUNNER_TEMP/obd"
+      - name: Build and verify IPA
+        if: hashFiles('Sources/App.swift') != ''
+        run: bash build.sh
       - uses: actions/upload-artifact@v4
+        if: hashFiles('Sources/App.swift') != ''
         with:
-          name: ME7Mobile-ipa
-          path: ME7Mobile.ipa
+          name: MED91Log-iPhone
+          path: build/MED91Log.ipa
+          if-no-files-found: error
